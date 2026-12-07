@@ -33,7 +33,7 @@ from typing import Optional, List, Dict, Any
 import cv2
 import numpy as np
 
-from app.video.capture import VideoCaptureSession, CameraError
+from app.video.capture import VideoCaptureSession, CameraError, CameraPermissionError
 from app.video.mediapipe_processor import MediaPipeProcessor
 from app.video.deepface_processor import DeepFaceProcessor
 from app.video.emotion_processor import get_emotion_processor
@@ -68,6 +68,67 @@ class VideoAnalysisResult:
     detail: Optional[str] = None
     recovery_guidance: Optional[str] = None
     liveness_status: Optional[str] = None
+    feature_vector: Optional[Dict[str, float]] = None
+    timestamp_metadata: Optional[Dict[str, Any]] = None
+    experimental_video_prediction: Optional[Dict[str, Any]] = None
+    experimental_synthetic_47_prediction: Optional[Dict[str, Any]] = None
+
+
+def resolve_terminal_verification_status(
+    verifier: Any,
+    enforce_verification: bool,
+    is_sufficient_data: bool = True,
+) -> str:
+    """
+    Resolves the terminal verification status of a video session, ensuring that
+    a transient PAUSED streaming gate at session termination does not overwrite
+    a successfully established biometric identity verification result, while
+    preserving genuine mismatch, uncertain, and unverified states.
+    """
+    if not enforce_verification or verifier is None:
+        return "not_enforced"
+
+    if hasattr(verifier, "determine_terminal_status"):
+        try:
+            status = verifier.determine_terminal_status(is_sufficient_data=is_sufficient_data)
+            if isinstance(status, str):
+                return status
+        except Exception:
+            pass
+
+    # Safe inspection for mocks or custom objects
+    has_ref = getattr(verifier, "has_reference_template", lambda: True)()
+    if not has_ref:
+        return "not_enrolled"
+
+    last_id = getattr(verifier, "last_identity_state", None)
+    curr_state = getattr(verifier, "current_state", None)
+    curr_state_val = getattr(curr_state, "value", str(curr_state)) if curr_state else "unknown"
+    stats = getattr(verifier, "stats", None)
+    raw_mismatch = getattr(stats, "mismatch_events", 0)
+    mismatch_events = raw_mismatch if isinstance(raw_mismatch, (int, float)) else 0
+    raw_verified = getattr(stats, "verified_checks", 0)
+    verified_checks = raw_verified if isinstance(raw_verified, (int, float)) else 0
+
+    if last_id == VerificationState.MISMATCH or curr_state == VerificationState.MISMATCH:
+        return "mismatch"
+    if mismatch_events > 0 and verified_checks == 0:
+        return "mismatch"
+
+    if last_id == VerificationState.UNCERTAIN or curr_state == VerificationState.UNCERTAIN:
+        return "uncertain"
+
+    if not is_sufficient_data:
+        return curr_state_val
+
+    if (
+        last_id == VerificationState.VERIFIED
+        or curr_state == VerificationState.VERIFIED
+        or (curr_state == VerificationState.PAUSED and mismatch_events == 0)
+    ):
+        return "verified"
+
+    return curr_state_val
 
 
 def run_video_session(
@@ -136,8 +197,11 @@ def run_video_session(
                     consensus = verifier.verify_initial_consensus(pre_check_frames, observations=pre_check_observations, challenge_action=challenge_action)
                     if not consensus["verified"]:
                         logger.warning(
-                            "Pre-assessment verification failed: %s (%s)",
-                            consensus["status"], consensus["detail"]
+                            "Pre-assessment verification failed: status=%s verified_ratio=%s avg_similarity=%s detail=%s",
+                            consensus["status"],
+                            consensus.get("verified_ratio"),
+                            consensus.get("average_similarity"),
+                            consensus["detail"],
                         )
                         return VideoAnalysisResult(
                             status=consensus["status"],
@@ -148,6 +212,7 @@ def run_video_session(
                             unverified_frames_excluded=len(pre_check_frames),
                         )
                     logger.info("Pre-assessment verification PASSED.")
+                    mp_proc.reset_temporal_state()
 
                 # --------------------------------------------------------
                 # Assessment Session Loop: Single-Person & Identity Gating
@@ -164,10 +229,16 @@ def run_video_session(
 
                     # Periodic Single-Person and Identity Check
                     if enforce_verification and frame.index % max(1, verification_check_every_n_frames) == 0:
+                        face_crop = landmark_result.face_crop
+                        if face_crop is None and landmark_result.face_bbox is not None:
+                            x1, y1, x2, y2 = landmark_result.face_bbox
+                            if y2 > y1 and x2 > x1:
+                                face_crop = np.ascontiguousarray(frame.rgb_frame[y1:y2, x1:x2])
+
                         verification_args = {
-                            "face_detected": landmark_result.face_detected,
+                            "face_detected": landmark_result.face_detected and (face_crop is not None),
                             "num_faces": landmark_result.num_faces,
-                            "face_crop": frame.rgb_frame,
+                            "face_crop": face_crop,
                         }
                         if landmark_result.person_count is not None:
                             verification_args["person_count"] = landmark_result.person_count
@@ -179,6 +250,8 @@ def run_video_session(
                     # Gating: If unverified or multiple people, exclude frame
                     if enforce_verification and not current_allow_collection:
                         verifier.stats.unverified_frames_excluded += 1
+                        mp_proc.reset_temporal_state()
+                        session.record_discontinuity()
                         continue
 
                     # Verified single-participant interval: record measurements
@@ -187,17 +260,40 @@ def run_video_session(
                     # Sample ViT visual-model affective analysis
                     if frame.index % max(1, deepface_every_n_frames * 2) == 0 and landmark_result.face_detected:
                         try:
-                            latest_vit_result = vit_processor.analyze(frame.rgb_frame)
+                            vit_input = landmark_result.face_crop if landmark_result.face_crop is not None else frame.rgb_frame
+                            latest_vit_result = vit_processor.analyze(vit_input, input_color="RGB")
                         except Exception as vit_err:
                             logger.debug("ViT analysis blip: %s", vit_err)
 
                     if deepface_enabled and frame.index % max(1, deepface_every_n_frames) == 0:
-                        df_result = df_proc.analyze_frame(frame.rgb_frame)
+                        df_input = landmark_result.face_crop if landmark_result.face_crop is not None else frame.rgb_frame
+                        df_result = df_proc.analyze_frame(
+                            df_input,
+                            is_pre_cropped=(landmark_result.face_crop is not None),
+                            input_color="RGB",
+                        )
                         session.record_deepface_result(df_result)
 
+    except CameraPermissionError as exc:
+        logger.error("Camera permission error: %s", exc)
+        return VideoAnalysisResult(
+            status="error",
+            detail=str(exc),
+            recovery_guidance=(
+                "macOS camera permission is required to conduct live video screening. "
+                "Please enable Camera access in macOS System Settings > Privacy & Security > Camera and retry."
+            ),
+        )
     except CameraError as exc:
         logger.error("Camera error: %s", exc)
-        return VideoAnalysisResult(status="error", detail=str(exc))
+        return VideoAnalysisResult(
+            status="error",
+            detail=str(exc),
+            recovery_guidance=(
+                "Please verify that the camera is connected, not in use by another application, "
+                "and camera permissions are granted."
+            ),
+        )
     except ImportError as exc:
         logger.error("Missing dependency for video pipeline: %s", exc)
         return VideoAnalysisResult(status="error", detail=str(exc))
@@ -206,10 +302,16 @@ def run_video_session(
         return VideoAnalysisResult(status="error", detail=str(exc))
 
     elapsed = time.monotonic() - start
+    if len(session.timestamps) >= 2 and session.timestamps[-1] > session.timestamps[0]:
+        span = session.timestamps[-1] - session.timestamps[0]
+        avg_dt = span / max(1, len(session.timestamps) - 1)
+        media_duration = round(span + avg_dt, 2)
+    else:
+        media_duration = round(elapsed, 2)
     quality = session.quality_metrics()
 
     # Data sufficiency check
-    if not session.has_sufficient_data():
+    if not session.has_sufficient_data(target_duration_seconds=duration_seconds):
         logger.warning(
             "Insufficient video data: valid_frame_ratio=%.3f valid_face_frames=%s unverified_excluded=%s",
             quality["valid_frame_ratio"], quality["valid_face_frames"],
@@ -219,12 +321,20 @@ def run_video_session(
             status="insufficient_video_data",
             session_duration_seconds=round(elapsed, 2),
             valid_frame_ratio=quality["valid_frame_ratio"],
-            verification_status=verifier.current_state.value if enforce_verification else "not_enforced",
+            verification_status=resolve_terminal_verification_status(
+                verifier, enforce_verification, is_sufficient_data=False
+            ),
             unverified_frames_excluded=verifier.stats.unverified_frames_excluded,
-            detail="Insufficient verified video data collected during assessment."
+            detail="Insufficient verified video data collected during assessment.",
+            recovery_guidance=(
+                "Ensure only the participant's face is visible, centered, and clearly lit. "
+                "Avoid moving out of the camera frame during the assessment, and retry after "
+                "adjusting the camera position and lighting."
+            ),
         )
 
     feats = build_feature_vector(session)
+    persisted_feats = {k: round(float(v), 6) for k, v in feats.items()}
 
     # Build concise MediaPipe behavioral summary
     mediapipe_summary = {
@@ -241,36 +351,60 @@ def run_video_session(
     vit_scores = latest_vit_result.get("emotion_scores", {}) if latest_vit_result else {}
     vit_interp = latest_vit_result.get("interpretation", "Affective expressivity recorded.") if latest_vit_result else "Affective expressivity recorded."
 
+    # Run isolated experimental AutismBD 4-feature model (never affects production scores)
+    try:
+        from app.video.experimental_autismbd import ExperimentalAutismBDModel
+        experimental_pred = ExperimentalAutismBDModel().predict(persisted_feats)
+    except Exception as exp_err:
+        logger.debug("Experimental AutismBD model skipped: %s", exp_err)
+        experimental_pred = {"available": False, "reason": "experimental_error"}
+
+    # Run isolated experimental synthetic 47-feature model (never affects production scores)
+    try:
+        from app.video.experimental_synthetic_47feat import ExperimentalSynthetic47Model
+        experimental_synth_47 = ExperimentalSynthetic47Model().predict(persisted_feats)
+    except Exception as synth_err:
+        logger.debug("Experimental synthetic 47-feature model skipped: %s", synth_err)
+        experimental_synth_47 = {"available": False, "reason": "experimental_error"}
+
     video_model = get_video_model()
     if not video_model.is_available():
         logger.warning("Video model not available; returning video_model_not_available.")
         return VideoAnalysisResult(
             status="video_model_not_available",
-            session_duration_seconds=round(elapsed, 2),
+            session_duration_seconds=media_duration,
             valid_frame_ratio=quality["valid_frame_ratio"],
             feature_count=len(VIDEO_FEATURES),
-            verification_status=verifier.current_state.value if enforce_verification else "not_enforced",
+            verification_status=resolve_terminal_verification_status(
+                verifier, enforce_verification, is_sufficient_data=True
+            ),
             unverified_frames_excluded=verifier.stats.unverified_frames_excluded,
             mediapipe_summary=mediapipe_summary,
             vit_dominant_emotion=vit_dom,
             vit_emotion_scores=vit_scores,
             vit_interpretation=vit_interp,
-            detail="Video behavioral features extracted successfully. Note: video_model.pkl is unavailable as documented."
+            detail="Video behavioral features extracted successfully. Note: video_model.pkl is unavailable as documented.",
+            feature_vector=persisted_feats,
+            experimental_video_prediction=experimental_pred,
+            experimental_synthetic_47_prediction=experimental_synth_47,
         )
 
     prediction = video_model.predict(feats)
     if prediction is None:
         return VideoAnalysisResult(
             status="video_model_not_available",
-            session_duration_seconds=round(elapsed, 2),
+            session_duration_seconds=media_duration,
             valid_frame_ratio=quality["valid_frame_ratio"],
             feature_count=len(VIDEO_FEATURES),
-            verification_status=verifier.current_state.value if enforce_verification else "not_enforced",
+            verification_status=resolve_terminal_verification_status(
+                verifier, enforce_verification, is_sufficient_data=True
+            ),
             unverified_frames_excluded=verifier.stats.unverified_frames_excluded,
             mediapipe_summary=mediapipe_summary,
             vit_dominant_emotion=vit_dom,
             vit_emotion_scores=vit_scores,
             vit_interpretation=vit_interp,
+            feature_vector=persisted_feats,
         )
 
     return VideoAnalysisResult(
@@ -278,13 +412,16 @@ def run_video_session(
         video_score=round(prediction.video_score, 4),
         video_confidence=round(prediction.video_confidence, 4),
         predicted_class=prediction.predicted_class,
-        session_duration_seconds=round(elapsed, 2),
+        session_duration_seconds=media_duration,
         valid_frame_ratio=quality["valid_frame_ratio"],
         feature_count=len(VIDEO_FEATURES),
-        verification_status="verified" if enforce_verification else "not_enforced",
+        verification_status=resolve_terminal_verification_status(
+            verifier, enforce_verification, is_sufficient_data=True
+        ),
         unverified_frames_excluded=verifier.stats.unverified_frames_excluded,
         mediapipe_summary=mediapipe_summary,
         vit_dominant_emotion=vit_dom,
         vit_emotion_scores=vit_scores,
         vit_interpretation=vit_interp,
+        feature_vector=persisted_feats,
     )

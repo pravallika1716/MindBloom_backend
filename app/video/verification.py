@@ -46,19 +46,21 @@ CHALLENGE_ACTIONS = ("blink", "turn_left", "turn_right", "nod")
 
 def issue_liveness_challenge() -> Dict[str, str]:
     """Issue an unpredictable, signed, five-minute single-purpose challenge."""
-    from app.auth import SECRET_KEY
+    from app.auth import get_secret_key
+    secret_key = get_secret_key()
     action = secrets.choice(CHALLENGE_ACTIONS)
     payload = json.dumps({"action": action, "exp": int(time.time()) + 300, "nonce": secrets.token_urlsafe(18)}, separators=(",", ":")).encode()
     body = base64.urlsafe_b64encode(payload).decode().rstrip("=")
-    sig = hmac.new(SECRET_KEY.encode(), body.encode(), hashlib.sha256).hexdigest()
+    sig = hmac.new(secret_key.encode(), body.encode(), hashlib.sha256).hexdigest()
     return {"challenge": f"{body}.{sig}", "action": action}
 
 def read_liveness_challenge(token: Optional[str]) -> Optional[str]:
     if not token or "." not in token:
         return None
-    from app.auth import SECRET_KEY
+    from app.auth import get_secret_key
+    secret_key = get_secret_key()
     body, sig = token.rsplit(".", 1)
-    expected = hmac.new(SECRET_KEY.encode(), body.encode(), hashlib.sha256).hexdigest()
+    expected = hmac.new(secret_key.encode(), body.encode(), hashlib.sha256).hexdigest()
     if not hmac.compare_digest(sig, expected):
         return None
     try:
@@ -197,47 +199,38 @@ def validate_and_process_enrollment_image(
         return False, None, f"Image dimensions ({w}x{h}) exceed maximum allowable size of 4096x4096 pixels."
 
     gray = cv2.cvtColor(bgr_img, cv2.COLOR_BGR2GRAY)
+    rgb_img = cv2.cvtColor(bgr_img, cv2.COLOR_BGR2RGB)
 
-    # Detect faces using OpenCV frontal face Haar cascade
-    face_cascade_path = cv2.data.haarcascades + "haarcascade_frontalface_default.xml"
-    face_cascade = cv2.CascadeClassifier(face_cascade_path)
-    faces = face_cascade.detectMultiScale(
-        gray,
-        scaleFactor=1.1,
-        minNeighbors=4,
-        minSize=(30, 30)
-    )
+    # Use the exact same MediaPipe square-crop pipeline as live verification
+    try:
+        from app.video.mediapipe_processor import MediaPipeProcessor
+        with MediaPipeProcessor() as mp_proc:
+            res = mp_proc.process_frame(rgb_img)
+    except Exception as exc:
+        logger.error("MediaPipe enrollment preprocessing failed: %s", exc)
+        return False, None, "Face detection failed during enrollment preprocessing. Please retry."
 
-    # If Haar detector doesn't find faces (e.g. synthetic or stylized), try softer minNeighbors
-    if len(faces) == 0:
-        faces = face_cascade.detectMultiScale(gray, scaleFactor=1.05, minNeighbors=2, minSize=(20, 20))
-
-    if len(faces) == 0:
+    if not res.face_detected or res.num_faces == 0:
         return False, None, "No face detected in reference photo. Please provide a clear, well-lit photo showing the child's face facing the camera."
 
-    if len(faces) > 1:
-        return False, None, f"Multiple faces detected ({len(faces)} found). The reference photo must contain only the enrolled child."
+    if res.num_faces > 1:
+        return False, None, f"Multiple faces detected ({res.num_faces} found). The reference photo must contain only the enrolled child."
 
-    # Exactly one face detected
-    x, y, fw, fh = faces[0]
+    if res.face_crop is None or res.face_crop.size == 0:
+        return False, None, "Unable to extract a valid face crop from the reference photo. Please provide a clearer, closer photo."
 
-    # Blur / sharpness check
-    laplacian_var = float(cv2.Laplacian(gray[y:y+fh, x:x+fw], cv2.CV_64F).var())
+    # Blur / sharpness check on the detected face region
+    if res.face_bbox is not None:
+        x1, y1, x2, y2 = res.face_bbox
+        face_gray = gray[y1:y2, x1:x2]
+    else:
+        face_gray = cv2.cvtColor(res.face_crop, cv2.COLOR_RGB2GRAY)
+
+    laplacian_var = float(cv2.Laplacian(face_gray, cv2.CV_64F).var())
     if laplacian_var < 8.0:
         return False, None, f"The photo is too blurry or out of focus (sharpness score {laplacian_var:.1f}). Please provide a sharper, well-lit photo."
 
-    # Extract face with padding
-    pad_x = int(fw * 0.15)
-    pad_y = int(fh * 0.15)
-    x1 = max(0, x - pad_x)
-    y1 = max(0, y - pad_y)
-    x2 = min(w, x + fw + pad_x)
-    y2 = min(h, y + fh + pad_y)
-
-    face_crop_bgr = bgr_img[y1:y2, x1:x2]
-    face_crop_rgb = cv2.cvtColor(face_crop_bgr, cv2.COLOR_BGR2RGB)
-
-    return True, face_crop_rgb, None
+    return True, res.face_crop, None
 
 
 # ============================================================================
@@ -371,6 +364,7 @@ class ParticipantVerifier:
         self.reference_template = reference_template
         self.embedder = embedder or get_face_embedder()
         self.current_state = VerificationState.PENDING
+        self.last_identity_state: Optional[VerificationState] = None
         self.stats = VerificationStats()
         self._consecutive_unverified = 0
         self._consecutive_verified = 0
@@ -452,8 +446,36 @@ class ParticipantVerifier:
         no_face_count = 0
         similarities = []
 
-        for frame in sample_frames:
-            state, sim = self.verify_single_face(frame)
+        for i, frame in enumerate(sample_frames):
+            obs = observations[i] if (observations and i < len(observations)) else None
+
+            # Multi-face rejection
+            if obs is not None and getattr(obs, "num_faces", 0) > 1:
+                mismatch_count += 1
+                similarities.append(0.0)
+                continue
+
+            # No face detected in frame
+            if obs is not None and not getattr(obs, "face_detected", True):
+                no_face_count += 1
+                continue
+
+            # Extract enrollment-consistent face crop
+            face_crop = None
+            if obs is not None and getattr(obs, "face_crop", None) is not None:
+                face_crop = obs.face_crop
+            elif obs is not None and getattr(obs, "face_bbox", None) is not None:
+                x1, y1, x2, y2 = obs.face_bbox
+                if y2 > y1 and x2 > x1:
+                    face_crop = np.ascontiguousarray(frame[y1:y2, x1:x2])
+            else:
+                face_crop = frame
+
+            if face_crop is None or (isinstance(face_crop, np.ndarray) and face_crop.size == 0):
+                no_face_count += 1
+                continue
+
+            state, sim = self.verify_single_face(face_crop)
             if state == VerificationState.VERIFIED:
                 verified_count += 1
                 similarities.append(sim)
@@ -470,8 +492,16 @@ class ParticipantVerifier:
         verified_ratio = verified_count / total if total > 0 else 0.0
         avg_similarity = float(np.mean(similarities)) if similarities else 0.0
 
+        logger.info(
+            "Initial verification consensus: total=%d verified=%d uncertain=%d "
+            "mismatch=%d no_face=%d verified_ratio=%.3f avg_similarity=%.3f",
+            total, verified_count, uncertain_count, mismatch_count, no_face_count,
+            verified_ratio, avg_similarity,
+        )
+
         if verified_ratio >= min_verified_ratio:
             self.current_state = VerificationState.VERIFIED
+            self.last_identity_state = VerificationState.VERIFIED
             self.stats.last_status_message = "Participant identity verified."
             return {
                 "verified": True,
@@ -483,6 +513,7 @@ class ParticipantVerifier:
 
         if no_face_count > total / 2:
             self.current_state = VerificationState.NO_FACE
+            self.last_identity_state = VerificationState.NO_FACE
             self.stats.last_status_message = "No face detected in camera view."
             return {
                 "verified": False,
@@ -494,6 +525,7 @@ class ParticipantVerifier:
 
         if mismatch_count >= total * 0.4:
             self.current_state = VerificationState.MISMATCH
+            self.last_identity_state = VerificationState.MISMATCH
             self.stats.last_status_message = "Participant mismatch detected."
             return {
                 "verified": False,
@@ -505,6 +537,7 @@ class ParticipantVerifier:
             }
 
         self.current_state = VerificationState.UNCERTAIN
+        self.last_identity_state = VerificationState.UNCERTAIN
         self.stats.last_status_message = "Identity uncertain."
         return {
             "verified": False,
@@ -555,10 +588,12 @@ class ParticipantVerifier:
         self.stats.total_checks += 1
 
         # 1. Zero persons / no face in view
-        if not face_detected or num_faces == 0:
+        if not face_detected or num_faces == 0 or face_crop is None or (isinstance(face_crop, np.ndarray) and face_crop.size == 0):
             self.stats.no_face_events += 1
+            reason = "no_face_detected" if (not face_detected or num_faces == 0) else "empty_face_crop"
             if self.current_state != VerificationState.PAUSED:
                 self.stats.paused_intervals += 1
+                logger.warning("Session verification transitioned to PAUSED: reason=%s", reason)
             self.current_state = VerificationState.PAUSED
             self.stats.unverified_frames_excluded += 1
             self.stats.last_status_message = "Paused: No person detected in camera view."
@@ -569,6 +604,10 @@ class ParticipantVerifier:
             self.stats.multi_face_events += 1
             if self.current_state != VerificationState.PAUSED:
                 self.stats.paused_intervals += 1
+                logger.warning(
+                    "Session verification transitioned to PAUSED: reason=multiple_faces num_faces=%d person_count=%s",
+                    num_faces, person_count,
+                )
             self.current_state = VerificationState.PAUSED
             self.stats.unverified_frames_excluded += 1
             self.stats.last_status_message = (
@@ -583,6 +622,7 @@ class ParticipantVerifier:
             return True, VerificationState.UNCERTAIN
 
         state, sim = self.verify_single_face(face_crop)
+        self.last_identity_state = state
 
         if state == VerificationState.VERIFIED:
             self.stats.verified_checks += 1
@@ -594,6 +634,10 @@ class ParticipantVerifier:
             self.stats.mismatch_events += 1
             if self.current_state != VerificationState.PAUSED:
                 self.stats.paused_intervals += 1
+                logger.warning(
+                    "Session verification transitioned to PAUSED: reason=identity_mismatch similarity=%.3f",
+                    sim,
+                )
             self.current_state = VerificationState.PAUSED
             self.stats.unverified_frames_excluded += 1
             self.stats.last_status_message = (
@@ -605,9 +649,47 @@ class ParticipantVerifier:
             self.stats.uncertain_events += 1
             if self.current_state != VerificationState.PAUSED:
                 self.stats.paused_intervals += 1
+                logger.warning(
+                    "Session verification transitioned to PAUSED: reason=identity_uncertain similarity=%.3f",
+                    sim,
+                )
             self.current_state = VerificationState.PAUSED
             self.stats.unverified_frames_excluded += 1
             self.stats.last_status_message = (
                 f"Paused: Identity uncertain (similarity {sim:.2f}). Re-verifying..."
             )
             return False, VerificationState.UNCERTAIN
+
+    def determine_terminal_status(self, is_sufficient_data: bool = True) -> str:
+        """
+        Determines the terminal verification status for a completed video assessment,
+        ensuring that a temporary PAUSED state at session termination does not overwrite
+        a successfully established identity verification result once consensus passed,
+        no persistent mismatch occurred, and data sufficiency was satisfied.
+        """
+        if not self.has_reference_template():
+            return "not_enrolled"
+
+        # 1. Genuine identity mismatch takes absolute precedence
+        if self.last_identity_state == VerificationState.MISMATCH or self.current_state == VerificationState.MISMATCH:
+            return "mismatch"
+        if self.stats.mismatch_events > 0 and self.stats.verified_checks == 0:
+            return "mismatch"
+
+        # 2. Genuine uncertain state
+        if self.last_identity_state == VerificationState.UNCERTAIN or self.current_state == VerificationState.UNCERTAIN:
+            return "uncertain"
+
+        # 3. Insufficient data: must not be marked as successfully completed
+        if not is_sufficient_data:
+            return self.current_state.value
+
+        # 4. Identity successfully verified at consensus and session checks without persistent mismatch
+        if self.last_identity_state == VerificationState.VERIFIED or self.current_state == VerificationState.VERIFIED:
+            return "verified"
+
+        # 5. Loop ended in paused state with clean monitoring and no mismatch
+        if self.current_state == VerificationState.PAUSED and self.stats.mismatch_events == 0:
+            return "verified"
+
+        return self.current_state.value

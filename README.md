@@ -85,7 +85,7 @@ For local PowerShell sessions, configure the values explicitly:
 
 ```powershell
 $env:MINDBLOOM_SECRET_KEY = "use-a-long-random-development-secret"
-$env:MINDBLOOM_ALLOWED_ORIGINS = "http://127.0.0.1:3000,http://localhost:3000"
+$env:MINDBLOOM_ALLOWED_ORIGINS = "http://127.0.0.1:5173,http://localhost:5173,http://127.0.0.1:3000,http://localhost:3000"
 ```
 
 Production deployments must set `MINDBLOOM_SECRET_KEY`. The API rejects a

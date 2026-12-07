@@ -125,6 +125,33 @@ _MODEL_3D_POINTS = np.array(
 )
 
 
+POSE_STATUS_OK = "ok"
+POSE_STATUS_SOLVER_FAILED = "solver_failed"
+POSE_STATUS_NON_FINITE = "non_finite"
+POSE_STATUS_NON_POSITIVE_DEPTH = "non_positive_depth"
+POSE_STATUS_EXCEPTION = "exception"
+
+
+def classify_pose_solution(success, rotation_vec, translation_vec, model_points=None) -> str:
+    """
+    Validate a solvePnP result. A physically valid head pose has the face in
+    front of the camera, i.e. translation z > 0. Returns a POSE_STATUS_* string.
+    `model_points` is accepted for API symmetry and is not used by the check.
+    """
+    if not success or rotation_vec is None or translation_vec is None:
+        return POSE_STATUS_SOLVER_FAILED
+    try:
+        rvec = np.asarray(rotation_vec, dtype=np.float64).reshape(-1)
+        tvec = np.asarray(translation_vec, dtype=np.float64).reshape(-1)
+    except (TypeError, ValueError):
+        return POSE_STATUS_NON_FINITE
+    if rvec.size != 3 or tvec.size != 3 or not (np.all(np.isfinite(rvec)) and np.all(np.isfinite(tvec))):
+        return POSE_STATUS_NON_FINITE
+    if tvec[2] <= 0.0:
+        return POSE_STATUS_NON_POSITIVE_DEPTH
+    return POSE_STATUS_OK
+
+
 # Facial movement regions
 MOUTH_IDX = [
     61,
@@ -196,6 +223,90 @@ class LandmarkFrameFeatures:
             
         return (x_min, y_min, x_max, y_max)
 
+    @staticmethod
+    def extract_enrollment_consistent_bbox_and_crop(
+        face_landmarks,
+        rgb_frame: np.ndarray,
+        padding_ratio: float = 0.15,
+        min_face_size: int = 20,
+    ) -> Tuple[Optional[Tuple[int, int, int, int]], Optional[np.ndarray]]:
+        """
+        Extracts a square, eye-centered face bounding box and crop from MediaPipe
+        normalized landmarks, harmonizing the geometry with enrollment's OpenCV
+        Haar square detection while applying 15% padding and boundary clamping.
+        """
+        if not face_landmarks or rgb_frame is None:
+            return None, None
+
+        h, w = rgb_frame.shape[:2]
+        if h < min_face_size or w < min_face_size:
+            return None, None
+
+        try:
+            xs = [lm.x * w for lm in face_landmarks]
+            ys = [lm.y * h for lm in face_landmarks]
+
+            x_min, x_max = min(xs), max(xs)
+            y_min, y_max = min(ys), max(ys)
+
+            raw_w = x_max - x_min
+            raw_h = y_max - y_min
+
+            if raw_w < 10 or raw_h < 10:
+                return None, None
+
+            # Square face side length: S = max(raw_w, raw_h)
+            S = max(raw_w, raw_h)
+
+            # Center calculation:
+            # If full MediaPipe landmarks (with eye indices 33 and 263) are present,
+            # position the eye level at the canonical ~38% from the top of the box,
+            # matching frontal facial detector geometry.
+            if len(face_landmarks) > 263:
+                x_center = (xs[33] + xs[263]) / 2.0
+                y_eyes = (ys[33] + ys[263]) / 2.0
+                x_box_min = x_center - 0.50 * S
+                y_box_min = y_eyes - 0.38 * S
+            else:
+                x_center = (x_min + x_max) / 2.0
+                y_center = (y_min + y_max) / 2.0
+                x_box_min = x_center - 0.50 * S
+                y_box_min = y_center - 0.50 * S
+
+            # Total side length including 15% padding on both sides
+            pad = S * padding_ratio
+            total_size = int(round(S + 2.0 * pad))
+
+            x1_raw = int(round(x_box_min - pad))
+            y1_raw = int(round(y_box_min - pad))
+
+            # Boundary shift to preserve square crop if within frame dimensions
+            if total_size <= w and total_size <= h:
+                if x1_raw < 0:
+                    x1_raw = 0
+                elif x1_raw + total_size > w:
+                    x1_raw = w - total_size
+
+                if y1_raw < 0:
+                    y1_raw = 0
+                elif y1_raw + total_size > h:
+                    y1_raw = h - total_size
+
+            x1 = max(0, x1_raw)
+            y1 = max(0, y1_raw)
+            x2 = min(w, x1_raw + total_size)
+            y2 = min(h, y1_raw + total_size)
+
+            if (x2 - x1) < min_face_size or (y2 - y1) < min_face_size:
+                return None, None
+
+            bbox = (x1, y1, x2, y2)
+            crop = np.ascontiguousarray(rgb_frame[y1:y2, x1:x2])
+            return bbox, crop
+        except Exception as exc:
+            logger.debug("Failed to extract enrollment-consistent face crop: %s", exc)
+            return None, None
+
     face_detected: bool
 
     num_faces: int = 0
@@ -210,10 +321,17 @@ class LandmarkFrameFeatures:
     yaw: Optional[float] = None
     pitch: Optional[float] = None
     roll: Optional[float] = None
+    # 3x3 head rotation matrix (solvePnP/Rodrigues); representation-free.
+    rotation_matrix: Optional[np.ndarray] = None
+    # "ok" or a rejection reason (solver_failed / non_positive_depth / non_finite / exception)
+    pose_status: Optional[str] = None
 
     overall_movement: Optional[float] = None
     mouth_movement: Optional[float] = None
     eyebrow_movement: Optional[float] = None
+
+    face_bbox: Optional[Tuple[int, int, int, int]] = None
+    face_crop: Optional[np.ndarray] = None
 
     error: Optional[str] = None
 
@@ -320,6 +438,7 @@ class MediaPipeProcessor:
         )
 
         self.refine_landmarks = refine_landmarks
+        self._refine_landmarks = refine_landmarks
         self._person_detector = cv2.HOGDescriptor()
         self._person_detector.setSVMDetector(cv2.HOGDescriptor_getDefaultPeopleDetector())
 
@@ -462,6 +581,11 @@ class MediaPipeProcessor:
         self.close()
         return False
 
+    def reset_temporal_state(self) -> None:
+        """Reset frame-to-frame temporal tracking across face-loss or pause gaps."""
+        self._prev_landmarks = None
+        self._consec_closed_frames = 0
+
     def close(self) -> None:
         """
         Safely close MediaPipe.
@@ -523,7 +647,7 @@ class MediaPipeProcessor:
             # ------------------------------------------------------------
 
             if rgb_frame is None:
-
+                self.reset_temporal_state()
                 return LandmarkFrameFeatures(
                     face_detected=False,
                     error="empty_frame",
@@ -533,14 +657,14 @@ class MediaPipeProcessor:
                 rgb_frame,
                 np.ndarray,
             ):
-
+                self.reset_temporal_state()
                 return LandmarkFrameFeatures(
                     face_detected=False,
                     error="invalid_frame_type",
                 )
 
             if rgb_frame.ndim != 3:
-
+                self.reset_temporal_state()
                 return LandmarkFrameFeatures(
                     face_detected=False,
                     error="invalid_frame_dimensions",
@@ -598,7 +722,7 @@ class MediaPipeProcessor:
 
             if not faces:
 
-                self._consec_closed_frames = 0
+                self.reset_temporal_state()
 
                 return LandmarkFrameFeatures(
                     face_detected=False,
@@ -615,6 +739,12 @@ class MediaPipeProcessor:
             face = self._select_primary_face(
                 faces,
                 rgb_frame.shape,
+            )
+
+            face_bbox, face_crop = self.extract_enrollment_consistent_bbox_and_crop(
+                face,
+                rgb_frame,
+                padding_ratio=0.15,
             )
 
             h, w = rgb_frame.shape[:2]
@@ -671,8 +801,8 @@ class MediaPipeProcessor:
 
             try:
 
-                yaw, pitch, roll = (
-                    self.extract_head_pose(
+                yaw, pitch, roll, rotation_matrix = (
+                    self.extract_head_pose_with_rotation(
                         pts,
                         w,
                         h,
@@ -689,6 +819,8 @@ class MediaPipeProcessor:
                 yaw = None
                 pitch = None
                 roll = None
+                rotation_matrix = None
+                self.last_pose_status = POSE_STATUS_EXCEPTION
 
             # ------------------------------------------------------------
             # FACIAL MOVEMENT
@@ -739,13 +871,20 @@ class MediaPipeProcessor:
                 yaw=yaw,
                 pitch=pitch,
                 roll=roll,
+                rotation_matrix=rotation_matrix,
+                pose_status=getattr(self, "last_pose_status", None),
 
                 overall_movement=overall_mv,
                 mouth_movement=mouth_mv,
                 eyebrow_movement=eyebrow_mv,
+
+                face_bbox=face_bbox,
+                face_crop=face_crop,
             )
 
         except Exception as exc:
+
+            self.reset_temporal_state()
 
             logger.warning(
                 "MediaPipe frame processing failed: %s",
@@ -828,6 +967,90 @@ class MediaPipeProcessor:
             return None
             
         return (x_min, y_min, x_max, y_max)
+
+    @staticmethod
+    def extract_enrollment_consistent_bbox_and_crop(
+        face_landmarks,
+        rgb_frame: np.ndarray,
+        padding_ratio: float = 0.15,
+        min_face_size: int = 20,
+    ) -> Tuple[Optional[Tuple[int, int, int, int]], Optional[np.ndarray]]:
+        """
+        Extracts a square, eye-centered face bounding box and crop from MediaPipe
+        normalized landmarks, harmonizing the geometry with enrollment's OpenCV
+        Haar square detection while applying 15% padding and boundary clamping.
+        """
+        if not face_landmarks or rgb_frame is None:
+            return None, None
+
+        h, w = rgb_frame.shape[:2]
+        if h < min_face_size or w < min_face_size:
+            return None, None
+
+        try:
+            xs = [lm.x * w for lm in face_landmarks]
+            ys = [lm.y * h for lm in face_landmarks]
+
+            x_min, x_max = min(xs), max(xs)
+            y_min, y_max = min(ys), max(ys)
+
+            raw_w = x_max - x_min
+            raw_h = y_max - y_min
+
+            if raw_w < 10 or raw_h < 10:
+                return None, None
+
+            # Square face side length: S = max(raw_w, raw_h)
+            S = max(raw_w, raw_h)
+
+            # Center calculation:
+            # If full MediaPipe landmarks (with eye indices 33 and 263) are present,
+            # position the eye level at the canonical ~38% from the top of the box,
+            # matching frontal facial detector geometry.
+            if len(face_landmarks) > 263:
+                x_center = (xs[33] + xs[263]) / 2.0
+                y_eyes = (ys[33] + ys[263]) / 2.0
+                x_box_min = x_center - 0.50 * S
+                y_box_min = y_eyes - 0.38 * S
+            else:
+                x_center = (x_min + x_max) / 2.0
+                y_center = (y_min + y_max) / 2.0
+                x_box_min = x_center - 0.50 * S
+                y_box_min = y_center - 0.50 * S
+
+            # Total side length including 15% padding on both sides
+            pad = S * padding_ratio
+            total_size = int(round(S + 2.0 * pad))
+
+            x1_raw = int(round(x_box_min - pad))
+            y1_raw = int(round(y_box_min - pad))
+
+            # Boundary shift to preserve square crop if within frame dimensions
+            if total_size <= w and total_size <= h:
+                if x1_raw < 0:
+                    x1_raw = 0
+                elif x1_raw + total_size > w:
+                    x1_raw = w - total_size
+
+                if y1_raw < 0:
+                    y1_raw = 0
+                elif y1_raw + total_size > h:
+                    y1_raw = h - total_size
+
+            x1 = max(0, x1_raw)
+            y1 = max(0, y1_raw)
+            x2 = min(w, x1_raw + total_size)
+            y2 = min(h, y1_raw + total_size)
+
+            if (x2 - x1) < min_face_size or (y2 - y1) < min_face_size:
+                return None, None
+
+            bbox = (x1, y1, x2, y2)
+            crop = np.ascontiguousarray(rgb_frame[y1:y2, x1:x2])
+            return bbox, crop
+        except Exception as exc:
+            logger.debug("Failed to extract enrollment-consistent face crop: %s", exc)
+            return None, None
 
     # ========================================================================
     # LANDMARK CONVERSION
@@ -913,6 +1136,12 @@ class MediaPipeProcessor:
                 rgb_frame.shape,
             )
 
+            face_bbox, face_crop = self.extract_enrollment_consistent_bbox_and_crop(
+                face,
+                rgb_frame,
+                padding_ratio=0.15,
+            )
+
             h, w = rgb_frame.shape[:2]
 
             return self._to_pixel_array(
@@ -950,7 +1179,7 @@ class MediaPipeProcessor:
 
         Both are approximately in [0, 1].
         """
-        if not getattr(self, "_refine_landmarks", True):
+        if not getattr(self, "_refine_landmarks", getattr(self, "refine_landmarks", True)):
             return None, None
 
         required = max(
@@ -1152,7 +1381,28 @@ class MediaPipeProcessor:
         Optional[float],
     ]:
         """
-        Estimate yaw, pitch and roll using solvePnP.
+        Estimate yaw, pitch and roll using solvePnP (legacy Euler output).
+        """
+        yaw, pitch, roll, _ = self.extract_head_pose_with_rotation(
+            pts, frame_w, frame_h
+        )
+        return yaw, pitch, roll
+
+    def extract_head_pose_with_rotation(
+        self,
+        pts: np.ndarray,
+        frame_w: int,
+        frame_h: int,
+    ) -> Tuple[
+        Optional[float],
+        Optional[float],
+        Optional[float],
+        Optional[np.ndarray],
+    ]:
+        """
+        Estimate yaw, pitch, roll (degrees, legacy cv2.decomposeProjectionMatrix
+        convention) AND return the 3x3 rotation matrix from solvePnP/Rodrigues,
+        which is representation-free (no Euler branch ambiguity).
         """
 
         image_points = np.array(
@@ -1200,18 +1450,23 @@ class MediaPipeProcessor:
             dtype=np.float64,
         )
 
-        success, rotation_vec, _translation_vec = (
+        success, rotation_vec, translation_vec = (
             cv2.solvePnP(
                 _MODEL_3D_POINTS,
                 image_points,
                 camera_matrix,
                 dist_coeffs,
-                flags=cv2.SOLVEPNP_ITERATIVE,
+                flags=cv2.SOLVEPNP_SQPNP,
             )
         )
 
-        if not success:
-            return None, None, None
+        # Explicit validity check (never convert an invalid pose into a measurement).
+        self.last_pose_status = classify_pose_solution(
+            success, rotation_vec, translation_vec, _MODEL_3D_POINTS
+        )
+        if self.last_pose_status != POSE_STATUS_OK:
+            logger.debug("Head pose rejected: %s", self.last_pose_status)
+            return None, None, None, None
 
         rotation_mat, _ = cv2.Rodrigues(
             rotation_vec
@@ -1247,6 +1502,7 @@ class MediaPipeProcessor:
             yaw,
             pitch,
             roll,
+            np.asarray(rotation_mat, dtype=np.float64).copy(),
         )
 
     # ========================================================================

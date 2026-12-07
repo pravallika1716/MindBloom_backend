@@ -44,6 +44,69 @@ def test_has_sufficient_data_requires_both_ratio_and_absolute_count():
     assert s.has_sufficient_data() is False  # below MIN_VALID_FRAME_COUNT
 
 
+def test_duration_aware_sufficiency_15_seconds_pass():
+    """15-second session with 18 valid face frames and 1.0 valid frame ratio must PASS."""
+    s = SessionData()
+    for i in range(18):
+        s.record_landmark_result(i * 0.8, LandmarkFrameFeatures(face_detected=True, num_faces=1))
+    assert s.valid_face_frames == 18
+    assert s.valid_frame_ratio() == 1.0
+    assert s.has_sufficient_data(target_duration_seconds=15) is True
+
+
+def test_duration_aware_sufficiency_15_seconds_below_threshold_fail():
+    """15-second session with 11 valid face frames (below max(10, int(15*0.8)) = 12) must FAIL."""
+    s = SessionData()
+    for i in range(11):
+        s.record_landmark_result(i * 0.8, LandmarkFrameFeatures(face_detected=True, num_faces=1))
+    assert s.valid_face_frames == 11
+    assert s.valid_frame_ratio() == 1.0
+    assert s.has_sufficient_data(target_duration_seconds=15) is False
+
+
+def test_duration_aware_sufficiency_insufficient_ratio_fail():
+    """Session with sufficient count but valid_frame_ratio below 0.5 must FAIL."""
+    s = SessionData()
+    for i in range(18):
+        s.record_landmark_result(i * 0.8, LandmarkFrameFeatures(face_detected=True, num_faces=1))
+    # Add 25 capture failures -> total 43 frames, valid_frame_ratio = 18/43 = 0.418 < 0.5
+    for _ in range(25):
+        s.record_capture_failure()
+    assert s.valid_face_frames == 18
+    assert s.valid_frame_ratio() < 0.5
+    assert s.has_sufficient_data(target_duration_seconds=15) is False
+
+
+def test_duration_aware_sufficiency_60_and_300_seconds_preserves_60_frame_minimum():
+    """For 60s and 300s sessions, the 60-frame minimum is strictly preserved."""
+    # 59 valid frames -> must fail for both 60s and 300s
+    s_59 = SessionData()
+    for i in range(59):
+        s_59.record_landmark_result(i * 0.1, LandmarkFrameFeatures(face_detected=True, num_faces=1))
+    assert s_59.has_sufficient_data(target_duration_seconds=60) is False
+    assert s_59.has_sufficient_data(target_duration_seconds=300) is False
+
+    # 60 valid frames -> must pass for both 60s and 300s
+    s_60 = SessionData()
+    for i in range(60):
+        s_60.record_landmark_result(i * 0.1, LandmarkFrameFeatures(face_detected=True, num_faces=1))
+    assert s_60.has_sufficient_data(target_duration_seconds=60) is True
+    assert s_60.has_sufficient_data(target_duration_seconds=300) is True
+
+
+def test_duration_aware_sufficiency_backward_compatible_without_argument():
+    """Callers omitting target_duration_seconds preserve standard MIN_VALID_FRAME_COUNT (60)."""
+    s_59 = SessionData()
+    for i in range(59):
+        s_59.record_landmark_result(i * 0.1, LandmarkFrameFeatures(face_detected=True, num_faces=1))
+    assert s_59.has_sufficient_data() is False
+
+    s_60 = SessionData()
+    for i in range(60):
+        s_60.record_landmark_result(i * 0.1, LandmarkFrameFeatures(face_detected=True, num_faces=1))
+    assert s_60.has_sufficient_data() is True
+
+
 def test_deepface_success_and_failure_tracked_independently():
     s = SessionData()
     s.record_deepface_result(DeepFaceFrameResult(success=True, dominant_emotion="happy",

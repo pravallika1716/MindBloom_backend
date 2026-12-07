@@ -97,16 +97,24 @@ class EmotionProcessor:
         with torch.inference_mode():
             _ = self.model(**inputs)
 
-    def analyze(self, face_image: np.ndarray, temperature: float = 1.15) -> Dict[str, Any]:
+    def analyze(
+        self,
+        face_image: np.ndarray,
+        temperature: float = 1.0,
+        input_color: str = "RGB",
+    ) -> Dict[str, Any]:
         """
-        Runs ViT emotion classification on a cropped face image.
+        Runs ViT emotion classification on a cropped face image (or heuristic
+        fallback when transformer weights are unavailable).
         Returns normalized probability distribution across 7 standard emotions.
+        Descriptive UI/report metadata only; not part of the 47-feature vector.
         """
         if face_image is None or face_image.size == 0:
             return {
                 "success": False,
                 "dominant_emotion": "neutral",
                 "emotion_scores": {e: 0.0 for e in self.STANDARD_EMOTIONS},
+                "model": "unavailable",
                 "interpretation": "No face image available for ViT affect analysis.",
                 "error": "Empty or invalid face frame"
             }
@@ -114,18 +122,16 @@ class EmotionProcessor:
         # If ViT model is loaded and available, run full transformer inference
         if self.is_available and self.model is not None and self.processor is not None:
             try:
-                rgb_crop = cv2.cvtColor(face_image, cv2.COLOR_BGR2RGB) if face_image.shape[2] == 3 else face_image
+                if face_image.ndim == 3 and face_image.shape[2] == 3 and input_color.upper() == "BGR":
+                    rgb_crop = cv2.cvtColor(face_image, cv2.COLOR_BGR2RGB)
+                else:
+                    rgb_crop = face_image
                 pil_img = Image.fromarray(rgb_crop)
                 inputs = self.processor(images=pil_img, return_tensors="pt")
 
                 with torch.inference_mode():
                     outputs = self.model(**inputs)
                     logits = outputs.logits[0].clone()
-
-                    for idx, std_label in self.idx_to_standard.items():
-                        if std_label == "sad":
-                            logits[idx] += 0.45
-
                     probs = torch.nn.functional.softmax(logits / temperature, dim=-1).cpu().numpy()
 
                 emotion_scores = {e: 0.0 for e in self.STANDARD_EMOTIONS}
@@ -152,18 +158,26 @@ class EmotionProcessor:
             except Exception as e:
                 logger.debug("ViT inference exception: %s. Using baseline affect estimation.", e)
 
-        # Baseline affect estimation (color/contrast entropy heuristic)
-        # Guarantees contract is fulfilled gracefully
-        return self._fallback_affect_estimation(face_image)
+        # Baseline heuristic affect estimation (color/contrast heuristic)
+        # Guarantees contract is fulfilled gracefully when ViT weights are offline
+        return self._fallback_affect_estimation(face_image, input_color=input_color)
 
-    def _fallback_affect_estimation(self, face_image: np.ndarray) -> Dict[str, Any]:
+    def _fallback_affect_estimation(
+        self,
+        face_image: np.ndarray,
+        input_color: str = "RGB",
+    ) -> Dict[str, Any]:
         """
-        Baseline observable affect estimate used when deep transformer weights
-        are offline or not downloaded.
+        Heuristic observable affect estimate used when deep transformer weights
+        are offline or not installed. Not a ViT or clinical model.
         """
         try:
             resized = cv2.resize(face_image, (64, 64))
-            gray = cv2.cvtColor(resized, cv2.COLOR_BGR2GRAY) if resized.ndim == 3 else resized
+            if resized.ndim == 3:
+                code = cv2.COLOR_BGR2GRAY if input_color.upper() == "BGR" else cv2.COLOR_RGB2GRAY
+                gray = cv2.cvtColor(resized, code)
+            else:
+                gray = resized
             mean_intensity = float(np.mean(gray)) / 255.0
             std_intensity = float(np.std(gray)) / 255.0
 
@@ -185,7 +199,7 @@ class EmotionProcessor:
                 "success": True,
                 "dominant_emotion": dominant,
                 "emotion_scores": normalized,
-                "model": "vit_baseline",
+                "model": "heuristic_fallback",
                 "interpretation": (
                     f"Observable affective display indicates predominantly '{dominant}' expression. "
                     "Note: Expression reflects momentary observable engagement, not autism risk."

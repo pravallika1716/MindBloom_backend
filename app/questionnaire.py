@@ -1,3 +1,4 @@
+
 import numpy as np
 
 
@@ -13,7 +14,6 @@ FEATURE_ORDER = [
     "intellectual_disability", "epilepsy", "adhd",
     "language_disorder", "motor_delay"
 ]
-
 
 
 QUESTIONS = [
@@ -61,16 +61,76 @@ QUESTIONS = [
 
 
 def build_feature_vector_from_answers(answers):
-
     vector = []
+
+    binary_features = {
+        "A1_Score", "A2_Score", "A3_Score", "A4_Score",
+        "A5_Score", "A6_Score", "A7_Score", "A8_Score",
+        "A9_Score", "A10_Score", "gender", "jaundice",
+        "family_history_asd", "used_app_before", "preeclampsia",
+        "birth_asphyxia", "preterm_birth", "low_birth_weight",
+        "consanguineous_marriage", "sensory_sensitivities",
+        "intellectual_disability", "epilepsy", "adhd",
+        "language_disorder", "motor_delay"
+    }
+
+    severity_features = {
+        "social_communication_delay",
+        "repetitive_behaviors_score"
+    }
+
+    milestone_features = {
+        "first_words_months",
+        "two_word_phrases_months",
+        "eye_contact_age_months",
+        "social_smile_months"
+    }
+
+    child_age_months = None
 
     for feature in FEATURE_ORDER:
         value = answers.get(feature, 0)
 
         try:
             value = float(value)
-        except:
-            value = 0
+        except (TypeError, ValueError):
+            raise ValueError(
+                f"Invalid value for {feature}: must be numeric."
+            )
+
+        if not np.isfinite(value):
+            raise ValueError(
+                f"Invalid value for {feature}: must be finite."
+            )
+
+        if feature in binary_features and value not in (0, 1):
+            raise ValueError(
+                f"Invalid value for {feature}: must be 0 or 1."
+            )
+
+        if feature == "age":
+            if not 1 <= value <= 17:
+                raise ValueError(
+                    "Child age must be between 1 and 17 years."
+                )
+
+            child_age_months = value * 12
+
+        if feature in severity_features and not 0 <= value <= 10:
+            raise ValueError(
+                f"{feature} must be between 0 and 10."
+            )
+
+        if feature in milestone_features:
+            if value < 0:
+                raise ValueError(
+                    f"{feature} cannot be negative."
+                )
+
+            if child_age_months is not None and value > child_age_months:
+                raise ValueError(
+                    f"{feature} cannot exceed the child's current age."
+                )
 
         vector.append(value)
 
@@ -178,6 +238,7 @@ def get_terminal_input():
     print(f"\n[Debug] Features used: {len(vector)}")
 
     return np.array(vector).reshape(1, -1)
+
 
 if __name__ == "__main__":
     get_terminal_input()

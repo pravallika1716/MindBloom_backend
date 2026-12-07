@@ -18,3 +18,5 @@ tf-keras
 alembic
 psycopg2-binary
 python-multipart
+argon2-cffi>=25.1.0
+PyJWT>=2.15.1

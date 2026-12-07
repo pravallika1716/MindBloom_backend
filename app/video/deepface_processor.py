@@ -19,6 +19,7 @@ import logging
 from dataclasses import dataclass
 from typing import Optional, Dict
 
+import cv2
 import numpy as np
 
 try:
@@ -62,23 +63,41 @@ class DeepFaceProcessor:
         self.detector_backend = detector_backend
         self.actions = actions or DEEPFACE_ACTIONS
 
-    def analyze_frame(self, rgb_frame: np.ndarray) -> DeepFaceFrameResult:
+    def analyze_frame(
+        self,
+        rgb_frame: np.ndarray,
+        is_pre_cropped: bool = False,
+        input_color: str = "RGB",
+    ) -> DeepFaceFrameResult:
         """
-        Run DeepFace emotion analysis on a single RGB frame. Never raises —
+        Run DeepFace emotion analysis on a single frame. Never raises —
         failures (no face, DeepFace internal error, unsupported backend,
         etc.) are captured in the returned result so the caller can just
         tally successes/failures per §11 of the spec.
+
+        When `is_pre_cropped=True` (e.g., MediaPipe already extracted a valid
+        face crop), redundant Haar face detection is skipped (`detector_backend="skip"`,
+        `enforce_detection=False`). RGB inputs are converted to BGR for DeepFace.
         """
         try:
-            # DeepFace expects BGR-ish/np arrays fine either way for its
-            # internal detectors, but to be explicit and avoid a subtle
-            # color-channel bug, we pass RGB and rely on enforce_detection
-            # to fail cleanly (not crash) when no face is present.
+            if rgb_frame is None or not isinstance(rgb_frame, np.ndarray) or rgb_frame.size == 0:
+                return DeepFaceFrameResult(success=False, error="empty_frame")
+
+            if is_pre_cropped and (rgb_frame.shape[0] < 20 or rgb_frame.shape[1] < 20):
+                return DeepFaceFrameResult(success=False, error="crop_too_small")
+
+            frame_for_deepface = rgb_frame
+            if input_color.upper() == "RGB" and rgb_frame.ndim == 3 and rgb_frame.shape[2] == 3:
+                frame_for_deepface = cv2.cvtColor(rgb_frame, cv2.COLOR_RGB2BGR)
+
+            detector_backend = "skip" if is_pre_cropped else self.detector_backend
+            enforce_detection = False if is_pre_cropped else True
+
             result = DeepFace.analyze(
-                img_path=rgb_frame,
+                img_path=frame_for_deepface,
                 actions=self.actions,
-                detector_backend=self.detector_backend,
-                enforce_detection=True,
+                detector_backend=detector_backend,
+                enforce_detection=enforce_detection,
                 silent=True,
             )
         except Exception as exc:

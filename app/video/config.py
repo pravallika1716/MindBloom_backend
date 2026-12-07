@@ -67,6 +67,15 @@ EAR_CLOSED_THRESHOLD = _env_float("VIDEO_EAR_CLOSED_THRESHOLD", 0.19)
 BLINK_MIN_CONSEC_FRAMES = _env_int("VIDEO_BLINK_MIN_CONSEC_FRAMES", 2)
 
 # =========================================================================
+# FACIAL MOVEMENT (EXPERIMENTAL ENGINEERING CANDIDATE)
+# =========================================================================
+# Inter-ocular-normalized landmark displacement threshold used to compute
+# `facial_movement_frequency`. This is an initial experimental engineering
+# candidate (NOT a clinically validated or final threshold) and must be
+# calibrated against real labeled pediatric video data before production use.
+FACIAL_MOVEMENT_THRESHOLD = _env_float("VIDEO_FACIAL_MOVEMENT_THRESHOLD", 0.015)
+
+# =========================================================================
 # DATA QUALITY
 # =========================================================================
 # Minimum fraction of frames that must contain exactly one detected face for

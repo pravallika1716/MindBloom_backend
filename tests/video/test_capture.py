@@ -69,3 +69,16 @@ class TestFrameReading:
     def test_release_is_safe_to_call_when_never_opened(self, mock_vc):
         session = VideoCaptureSession(source=0)
         session.release()  # should not raise
+
+    @patch("app.video.capture.time.sleep")
+    @patch("app.video.capture.cv2.VideoCapture")
+    def test_persistent_webcam_read_failure_raises_camera_error(self, mock_vc, mock_sleep):
+        cap = MagicMock()
+        cap.isOpened.return_value = True
+        cap.get.side_effect = lambda prop: 640 if prop == 3 else (480 if prop == 4 else 30.0)
+        cap.read.return_value = (False, None)
+        mock_vc.return_value = cap
+
+        with pytest.raises(CameraError, match="consecutive read failures"):
+            with VideoCaptureSession(source=0, duration_seconds=5, target_fps=15) as session:
+                list(session.frames())

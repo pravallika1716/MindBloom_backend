@@ -38,11 +38,19 @@ class SessionData:
 
     ear: List[float] = field(default_factory=list)
     eye_closed_frames: List[bool] = field(default_factory=list)  # per-frame, pre-blink-filter
+    discontinuity_indices: List[int] = field(default_factory=list)
 
     yaw: List[float] = field(default_factory=list)
     pitch: List[float] = field(default_factory=list)
     roll: List[float] = field(default_factory=list)
-
+    # Per-pose-sample 3x3 rotation matrices, index-aligned with yaw/pitch/roll.
+    rotation_matrices: List[np.ndarray] = field(default_factory=list)
+    # Break positions in *pose-sample* index space (index of the first sample
+    # after a gap). Distinct from discontinuity_indices, which indexes the EAR series.
+    pose_discontinuity_indices: List[int] = field(default_factory=list)
+    # Frames with a detected face whose head pose was rejected/unavailable (flagged, not replaced).
+    pose_invalid_frames: int = 0
+    pose_invalid_reasons: Dict[str, int] = field(default_factory=dict)
     overall_movement: List[float] = field(default_factory=list)
     mouth_movement: List[float] = field(default_factory=list)
     eyebrow_movement: List[float] = field(default_factory=list)
@@ -63,12 +71,27 @@ class SessionData:
     def record_capture_failure(self) -> None:
         self.total_frames += 1
         self.invalid_frames += 1
+        self.record_discontinuity()
+
+    def record_discontinuity(self) -> None:
+        """Mark a temporal gap (face loss, capture failure, or verification pause)
+        so blink runs do not bridge across missing intervals."""
+        idx = len(self.eye_closed_frames)
+        if not self.discontinuity_indices or self.discontinuity_indices[-1] != idx:
+            self.discontinuity_indices.append(idx)
+        self._record_pose_break()
+
+    def _record_pose_break(self) -> None:
+        pidx = len(self.yaw)
+        if not self.pose_discontinuity_indices or self.pose_discontinuity_indices[-1] != pidx:
+            self.pose_discontinuity_indices.append(pidx)
 
     def record_landmark_result(self, timestamp: float, result: LandmarkFrameFeatures) -> None:
         self.total_frames += 1
 
         if not result.face_detected:
             self.no_face_frames += 1
+            self.record_discontinuity()
             return
         if result.num_faces > 1:
             self.multi_face_frames += 1
@@ -91,6 +114,18 @@ class SessionData:
             self.yaw.append(result.yaw)
             self.pitch.append(result.pitch)
             self.roll.append(result.roll)
+            rot = getattr(result, "rotation_matrix", None)
+            # Keep rotation_matrices index-aligned with yaw; unusable -> NaN placeholder.
+            self.rotation_matrices.append(
+                np.asarray(rot, dtype=np.float64) if rot is not None else np.full((3, 3), np.nan)
+            )
+        else:
+            # Face present but pose unavailable/rejected (e.g. non-positive depth): flag it,
+            # never substitute a value, and do not bridge across this gap.
+            self.pose_invalid_frames += 1
+            reason = getattr(result, "pose_status", None) or "unavailable"
+            self.pose_invalid_reasons[reason] = self.pose_invalid_reasons.get(reason, 0) + 1
+            self._record_pose_break()
 
         if result.overall_movement is not None:
             self.overall_movement.append(result.overall_movement)
@@ -129,20 +164,33 @@ class SessionData:
 
         if len(self.timestamps) >= 2:
             span = self.timestamps[-1] - self.timestamps[0]
+            if span <= 0.0:
+                logger.warning("Degenerate non-positive timestamp span (%.4f); returning zero blink stats.", span)
+                return {
+                    "blink_count": 0.0, "blink_rate_per_min": 0.0,
+                    "blink_duration_mean": 0.0, "blink_duration_variance": 0.0,
+                }
             avg_interval = span / max(1, len(self.timestamps) - 1)
         else:
             avg_interval = 1.0 / 30.0  # fallback assumption, documented
 
+        min_consec = max(1, int(round(0.055 / avg_interval))) if avg_interval > 0 else BLINK_MIN_CONSEC_FRAMES
+        discontinuity_set = set(self.discontinuity_indices)
+
         blink_durations = []
         run_len = 0
-        for closed in self.eye_closed_frames:
+        for idx, closed in enumerate(self.eye_closed_frames):
+            if idx in discontinuity_set:
+                if run_len >= min_consec:
+                    blink_durations.append(run_len * avg_interval)
+                run_len = 0
             if closed:
                 run_len += 1
             else:
-                if run_len >= BLINK_MIN_CONSEC_FRAMES:
+                if run_len >= min_consec:
                     blink_durations.append(run_len * avg_interval)
                 run_len = 0
-        if run_len >= BLINK_MIN_CONSEC_FRAMES:
+        if run_len >= min_consec:
             blink_durations.append(run_len * avg_interval)
 
         blink_count = len(blink_durations)
@@ -185,9 +233,14 @@ class SessionData:
             ) if self.deepface_attempts else 0.0,
         }
 
-    def has_sufficient_data(self) -> bool:
-        return (
-            self.valid_frame_ratio() >= MIN_VALID_FRAME_RATIO
-            and self.valid_face_frames >= MIN_VALID_FRAME_COUNT
-        )
+    def has_sufficient_data(self, target_duration_seconds: Optional[int] = None) -> bool:
+        if self.valid_frame_ratio() < MIN_VALID_FRAME_RATIO:
+            return False
+
+        if target_duration_seconds is not None and target_duration_seconds < 60:
+            min_valid_frames = max(10, int(target_duration_seconds * 0.8))
+        else:
+            min_valid_frames = MIN_VALID_FRAME_COUNT
+
+        return self.valid_face_frames >= min_valid_frames
 

@@ -73,7 +73,12 @@ def main(duration_seconds: int = DEV_SESSION_DURATION_SECONDS, source=0):
                         )
 
                     if df_proc is not None and frame.index % max(1, DEEPFACE_EVERY_N_FRAMES) == 0:
-                        df_result = df_proc.analyze_frame(frame.rgb_frame)
+                        df_input = result.face_crop if result.face_crop is not None else frame.rgb_frame
+                        df_result = df_proc.analyze_frame(
+                            df_input,
+                            is_pre_cropped=(result.face_crop is not None),
+                            input_color="RGB",
+                        )
                         session.record_deepface_result(df_result)
                         if df_result.success:
                             line += f" | deepface={df_result.dominant_emotion}"
@@ -88,7 +93,7 @@ def main(duration_seconds: int = DEV_SESSION_DURATION_SECONDS, source=0):
         for k, v in session.quality_metrics().items():
             print(f"  {k}: {v}")
 
-        if not session.has_sufficient_data():
+        if not session.has_sufficient_data(target_duration_seconds=duration_seconds):
             print("\n[test] INSUFFICIENT_VIDEO_DATA — not building a feature vector.")
             return
 

@@ -20,11 +20,15 @@ from __future__ import annotations
 
 import json
 import os
-from typing import Dict, List, Any
+from typing import Dict, List, Any, Iterable
 
 import numpy as np
 
-from app.video.config import EMOTION_LABELS, VIDEO_FEATURE_SCHEMA_PATH
+from app.video.config import (
+    EMOTION_LABELS,
+    VIDEO_FEATURE_SCHEMA_PATH,
+    FACIAL_MOVEMENT_THRESHOLD,
+)
 from app.video.session import SessionData
 
 
@@ -97,8 +101,8 @@ VIDEO_FEATURE_SCHEMA: List[Dict[str, str]] = [
          source="MediaPipe landmark displacement, eyebrow landmark subset", calculation="mean(eyebrow movement per frame)", units="unitless (normalized)"),
     dict(name="eyebrow_movement_variance", description="Variance of eyebrow-region movement.",
          source="MediaPipe landmark displacement", calculation="variance(eyebrow movement per frame)", units="unitless"),
-    dict(name="facial_movement_frequency", description="Proportion of frames where overall facial movement exceeds a low-motion baseline (movement 'event' rate).",
-         source="Derived from overall_facial_movement sequence", calculation="fraction of frames with overall_movement > median(overall_movement)", units="[0,1]"),
+    dict(name="facial_movement_frequency", description="Proportion of frames where overall facial movement exceeds an experimental low-motion baseline (movement 'event' rate).",
+         source="Derived from overall_facial_movement sequence", calculation="fraction of frames with overall_movement > FACIAL_MOVEMENT_THRESHOLD", units="[0,1]"),
 
     # ---- DEEPFACE EMOTION (17) — source: deepface_processor.analyze_frame --
     *[
@@ -134,8 +138,16 @@ assert len(VIDEO_FEATURES) == 47, (
 
 def save_feature_schema(path: str = VIDEO_FEATURE_SCHEMA_PATH) -> None:
     os.makedirs(os.path.dirname(path), exist_ok=True)
+    payload = {
+        "feature_order": VIDEO_FEATURES,
+        "schema": VIDEO_FEATURE_SCHEMA,
+        "metadata": {
+            "facial_movement_threshold": FACIAL_MOVEMENT_THRESHOLD,
+            "facial_movement_threshold_status": "experimental_unvalidated",
+        },
+    }
     with open(path, "w") as f:
-        json.dump({"feature_order": VIDEO_FEATURES, "schema": VIDEO_FEATURE_SCHEMA}, f, indent=2)
+        json.dump(payload, f, indent=2)
 
 
 def load_feature_schema(path: str = VIDEO_FEATURE_SCHEMA_PATH) -> List[str]:
@@ -171,6 +183,23 @@ def shannon_entropy(values: List[float], bins: int = 10, value_range=None) -> fl
     return float(-np.sum(probs * np.log2(probs)))
 
 
+def probability_entropy(probs: Iterable[float]) -> float:
+    """
+    True discrete Shannon entropy in bits: -sum(p_i * log2(p_i)) over a
+    categorical probability distribution. Returns 0.0 for empty, all-zero,
+    or deterministic (one-hot) distributions.
+    """
+    arr = np.asarray(list(probs), dtype=np.float64)
+    arr = arr[np.isfinite(arr) & (arr > 0.0)]
+    if arr.size == 0:
+        return 0.0
+    total = float(arr.sum())
+    if total <= 0.0:
+        return 0.0
+    normalized = arr / total
+    return float(-np.sum(normalized * np.log2(normalized)))
+
+
 def _safe_mean(values: List[float]) -> float:
     return float(np.mean(values)) if len(values) > 0 else 0.0
 
@@ -192,13 +221,146 @@ def _direction_change_rate(values: List[float]) -> float:
     return float(changes / len(values))
 
 
+def _unwrap_angles_deg(
+    angles: List[float],
+    discontinuity_indices: Optional[List[int]] = None,
+) -> List[float]:
+    """
+    Unwrap an Euler angle sequence in degrees independently per contiguous valid segment.
+
+    Segments are split at `discontinuity_indices` (invalid/dropped/unverified frames
+    recorded by SessionData) so ±360° unwrapping offsets never carry across
+    invalid-frame boundaries.
+    """
+    if len(angles) == 0:
+        return []
+    if len(angles) == 1:
+        return [float(angles[0])]
+
+    breaks = sorted({i for i in (discontinuity_indices or []) if 0 < i < len(angles)})
+    boundaries = [0] + breaks + [len(angles)]
+
+    unwrapped: List[float] = []
+    ref_median: Optional[float] = None
+    for start, end in zip(boundaries[:-1], boundaries[1:]):
+        seg = np.asarray(angles[start:end], dtype=np.float64)
+        if seg.size == 0:
+            continue
+        seg_u = seg if seg.size == 1 else np.rad2deg(np.unwrap(np.deg2rad(seg)))
+        seg_med = float(np.median(seg_u))
+        if ref_median is None:
+            ref_median = seg_med
+        else:
+            # Align segment to the reference branch by an integer multiple of 360°
+            # minimizing |seg_median + 360*k - ref_median|, preserving intra-segment deltas.
+            shift = round((ref_median - seg_med) / 360.0) * 360.0
+            seg_u = seg_u + shift
+        unwrapped.extend(float(v) for v in seg_u)
+    return unwrapped
+
+
+def _shortest_angular_diff_deg(angles: List[float]) -> np.ndarray:
+    """Compute shortest-arc frame-to-frame angular differences in [-180°, 180°)."""
+    deltas = np.diff(np.asarray(angles, dtype=np.float64))
+    return ((deltas + 180.0) % 360.0) - 180.0
+
+
 def _movement_magnitude_series(yaw, pitch, roll) -> List[float]:
     if len(yaw) < 2:
         return []
-    dyaw = np.diff(yaw)
-    dpitch = np.diff(pitch)
-    droll = np.diff(roll)
+    dyaw = _shortest_angular_diff_deg(yaw)
+    dpitch = _shortest_angular_diff_deg(pitch)
+    droll = _shortest_angular_diff_deg(roll)
     return list(np.sqrt(dyaw ** 2 + dpitch ** 2 + droll ** 2))
+
+
+def _is_valid_rotation_matrix(R, tol: float = 1e-3) -> bool:
+    """True if R is a finite, proper rotation (R^T R = I, det = +1)."""
+    try:
+        R = np.asarray(R, dtype=np.float64)
+    except (TypeError, ValueError):
+        return False
+    if R.shape != (3, 3) or not np.all(np.isfinite(R)):
+        return False
+    if not np.allclose(R.T @ R, np.eye(3), atol=tol):
+        return False
+    return bool(abs(np.linalg.det(R) - 1.0) <= tol)
+
+
+def geodesic_angle_deg(R_prev, R_cur) -> float:
+    """
+    Geodesic angle (degrees, in [0, 180]) of R_relative = R_prev^T @ R_cur:
+        theta = arccos(clip((trace(R_relative) - 1) / 2, -1, 1))
+    Independent of any Euler representation. Returns NaN for invalid input.
+    """
+    if not (_is_valid_rotation_matrix(R_prev) and _is_valid_rotation_matrix(R_cur)):
+        return float("nan")
+    R_rel = np.asarray(R_prev, dtype=np.float64).T @ np.asarray(R_cur, dtype=np.float64)
+    cos_t = np.clip((np.trace(R_rel) - 1.0) / 2.0, -1.0, 1.0)
+    return float(np.degrees(np.arccos(cos_t)))
+
+
+# Frontal-face reference. The 3D face model used for solvePnP makes a frontal face
+# a ~180° rotation about x, which is why legacy pitch sits near ±180°.
+_FRONTAL_FLIP = np.diag([1.0, -1.0, -1.0])
+
+
+def canonical_euler_deg(R):
+    """
+    Reconstruct (yaw, pitch, roll) in degrees from a rotation matrix with a fixed
+    convention equal to the legacy cv2.decomposeProjectionMatrix output
+    (R = Rz(roll) Ry(yaw) Rx(pitch)), but on the continuous branch:
+        A = R @ diag(1,-1,-1)     # remove the model's 180° x-flip -> near identity
+        pitch_adj = atan2(A21, A22), yaw = -asin(A20), roll = atan2(A10, A00)
+        pitch = pitch_adj - 180°  # same ~-170° neighbourhood as legacy/synthetic data
+    pitch_adj, roll in (-180,180] are near 0 for a frontal face and yaw in
+    [-90,90], so no ±180° wrap occurs for physically plausible poses.
+    Limitation: gimbal lock at |yaw| -> 90° (not expected for webcam frontal poses).
+    Returns None for an invalid matrix.
+    """
+    if not _is_valid_rotation_matrix(R):
+        return None
+    A = np.asarray(R, dtype=np.float64) @ _FRONTAL_FLIP
+    pitch_adj = np.degrees(np.arctan2(A[2, 1], A[2, 2]))
+    yaw = np.degrees(-np.arcsin(np.clip(A[2, 0], -1.0, 1.0)))
+    roll = np.degrees(np.arctan2(A[1, 0], A[0, 0]))
+    return float(yaw), float(pitch_adj - 180.0), float(roll)
+
+
+def _rotation_pose_series(session):
+    """
+    Build (yaw, pitch, roll, geodesic_movement) from per-sample rotation matrices.
+    Returns None if matrices are missing/misaligned (caller uses the legacy path).
+    Invalid (NaN/malformed) samples are dropped and also act as segment breaks;
+    geodesic movement is never computed across a pose discontinuity.
+    """
+    mats = getattr(session, "rotation_matrices", None)
+    yaw_len = len(session.yaw)
+    if not mats or len(mats) != yaw_len or yaw_len == 0:
+        return None
+
+    breaks = {i for i in getattr(session, "pose_discontinuity_indices", []) if 0 < i < yaw_len}
+    yaws: List[float] = []
+    pitches: List[float] = []
+    rolls: List[float] = []
+    movement: List[float] = []
+    prev = None
+    for i, R in enumerate(mats):
+        if i in breaks:
+            prev = None
+        eul = canonical_euler_deg(R)
+        if eul is None:
+            prev = None  # malformed sample: skip and break continuity
+            continue
+        yaws.append(eul[0]); pitches.append(eul[1]); rolls.append(eul[2])
+        if prev is not None:
+            th = geodesic_angle_deg(prev, R)
+            if np.isfinite(th):
+                movement.append(th)
+        prev = R
+    if not yaws:
+        return None
+    return yaws, pitches, rolls, movement
 
 
 def build_feature_vector(session: SessionData) -> Dict[str, float]:
@@ -234,15 +396,26 @@ def build_feature_vector(session: SessionData) -> Dict[str, float]:
     feats["ear_mean"] = _safe_mean(session.ear)
     feats["ear_variance"] = _safe_var(session.ear)
 
-    # Head pose
-    yaw, pitch, roll = session.yaw, session.pitch, session.roll
-    feats["yaw_mean"] = _safe_mean(yaw)
-    feats["yaw_variance"] = _safe_var(yaw)
-    feats["pitch_mean"] = _safe_mean(pitch)
-    feats["pitch_variance"] = _safe_var(pitch)
-    feats["roll_mean"] = _safe_mean(roll)
-    feats["roll_variance"] = _safe_var(roll)
-    movement_mag = _movement_magnitude_series(yaw, pitch, roll)
+    # Head pose. Preferred path: representation-free rotation matrices
+    # (geodesic movement + canonical Euler reconstruction). Fallback: legacy
+    # Euler-angle path (segmented unwrap) when matrices are unavailable.
+    rot_pose = _rotation_pose_series(session)
+    if rot_pose is not None:
+        yaw_u, pitch_u, roll_u, movement_mag = rot_pose
+    else:
+        # pose_discontinuity_indices are recorded in yaw/pitch/roll sample space
+        # (SessionData._record_pose_break), unlike the EAR-space discontinuity_indices.
+        disc = getattr(session, "pose_discontinuity_indices", None)
+        yaw_u = _unwrap_angles_deg(session.yaw, disc)
+        pitch_u = _unwrap_angles_deg(session.pitch, disc)
+        roll_u = _unwrap_angles_deg(session.roll, disc)
+        movement_mag = _movement_magnitude_series(session.yaw, session.pitch, session.roll)
+    feats["yaw_mean"] = _safe_mean(yaw_u)
+    feats["yaw_variance"] = _safe_var(yaw_u)
+    feats["pitch_mean"] = _safe_mean(pitch_u)
+    feats["pitch_variance"] = _safe_var(pitch_u)
+    feats["roll_mean"] = _safe_mean(roll_u)
+    feats["roll_variance"] = _safe_var(roll_u)
     feats["head_movement_magnitude_mean"] = _safe_mean(movement_mag)
     feats["head_movement_magnitude_variance"] = _safe_var(movement_mag)
 
@@ -255,8 +428,9 @@ def build_feature_vector(session: SessionData) -> Dict[str, float]:
     feats["eyebrow_movement_mean"] = _safe_mean(em)
     feats["eyebrow_movement_variance"] = _safe_var(em)
     if om:
-        median_mv = float(np.median(om))
-        feats["facial_movement_frequency"] = sum(1 for v in om if v > median_mv) / len(om)
+        feats["facial_movement_frequency"] = sum(
+            1 for v in om if v > FACIAL_MOVEMENT_THRESHOLD
+        ) / len(om)
     else:
         feats["facial_movement_frequency"] = 0.0
 
@@ -268,7 +442,7 @@ def build_feature_vector(session: SessionData) -> Dict[str, float]:
         feats[f"emotion_{label}_variance"] = _safe_var(series)
 
     if emo_samples:
-        entropies = [shannon_entropy(list(s.values()), bins=7, value_range=(0, 1)) for s in emo_samples]
+        entropies = [probability_entropy(list(s.values())) for s in emo_samples]
         feats["emotion_distribution_entropy_mean"] = _safe_mean(entropies)
 
         dominant_labels = [max(s, key=s.get) for s in emo_samples]

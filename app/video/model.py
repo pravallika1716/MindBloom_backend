@@ -37,10 +37,34 @@ class VideoPrediction:
     predicted_class: int        # 0 = non-ASD, 1 = ASD
 
 
+def _has_internal_scaler(estimator) -> bool:
+    """Return True if estimator is a Pipeline with a scaler or wraps one (e.g. CalibratedClassifierCV)."""
+    if estimator is None:
+        return False
+    if hasattr(estimator, "named_steps") and "scaler" in getattr(estimator, "named_steps", {}):
+        return True
+    inner = getattr(estimator, "estimator", None)
+    if inner is not None and _has_internal_scaler(inner):
+        return True
+    calibrated = getattr(estimator, "calibrated_classifiers_", None)
+    if calibrated:
+        for cal in calibrated:
+            if _has_internal_scaler(getattr(cal, "estimator", None)):
+                return True
+    return False
+
+
 class VideoModel:
     """Lazily loads model + scaler + feature schema once, reused across requests."""
 
     def __init__(self):
+        self._model = None
+        self._scaler = None
+        self._feature_order = None
+        self._load_attempted = False
+
+    def reload(self) -> None:
+        """Reset cached load state so updated artifacts can be loaded cleanly."""
         self._model = None
         self._scaler = None
         self._feature_order = None
@@ -80,21 +104,64 @@ class VideoModel:
 
     def is_available(self) -> bool:
         self._try_load()
-        return self._model is not None and self._feature_order is not None
-
-    def predict(self, feats: dict) -> Optional[VideoPrediction]:
-        """
-        Run the video Random Forest on an aggregated feature dict (see
-        app/video/features.build_feature_vector). Returns None if the model
-        isn't available — caller must handle that as
-        `video_model_not_available`, never substitute a placeholder score.
-        """
-        self._try_load()
         if self._model is None or self._feature_order is None:
+            return False
+        expected_dim = len(self._feature_order)
+        if expected_dim != 47:
+            logger.error("Video feature schema length %s != 47.", expected_dim)
+            return False
+        model_dim = getattr(self._model, "n_features_in_", expected_dim)
+        if model_dim != expected_dim:
+            logger.error("Video model n_features_in_ (%s) != %s.", model_dim, expected_dim)
+            return False
+        if not _has_internal_scaler(self._model):
+            if self._scaler is None:
+                logger.warning("Video scaler missing for bare estimator; refusing unscaled inference.")
+                return False
+            scaler_dim = getattr(self._scaler, "n_features_in_", expected_dim)
+            if scaler_dim != expected_dim:
+                logger.error("Video scaler n_features_in_ (%s) != %s.", scaler_dim, expected_dim)
+                return False
+        return True
+
+    def predict(self, feats) -> Optional[VideoPrediction]:
+        """
+        Run the video classifier on an aggregated 47-feature dict or sequence.
+        Returns None if the model/scaler is unavailable or input is invalid/non-finite.
+        """
+        if not self.is_available():
             return None
 
-        X = feature_dict_to_vector(feats, self._feature_order).reshape(1, -1)
-        if self._scaler is not None:
+        expected_dim = len(self._feature_order)
+        if isinstance(feats, dict):
+            missing = [k for k in self._feature_order if k not in feats]
+            if missing:
+                logger.warning("Video feature dict missing %d required keys (e.g. %s).", len(missing), missing[0])
+                return None
+            try:
+                X = feature_dict_to_vector(feats, self._feature_order).reshape(1, -1)
+            except (TypeError, ValueError) as exc:
+                logger.warning("Invalid non-numeric video feature value: %s", exc)
+                return None
+        elif isinstance(feats, (list, tuple, np.ndarray)):
+            try:
+                arr = np.asarray(feats, dtype=np.float64)
+            except (TypeError, ValueError) as exc:
+                logger.warning("Invalid video feature array: %s", exc)
+                return None
+            if arr.ndim != 1 or arr.size != expected_dim:
+                logger.warning("Video feature vector shape %s != (%d,).", arr.shape, expected_dim)
+                return None
+            X = arr.reshape(1, -1)
+        else:
+            logger.warning("Unsupported video feature input type: %s", type(feats).__name__)
+            return None
+
+        if not np.all(np.isfinite(X)):
+            logger.warning("Video feature vector contains NaN or Inf; refusing prediction.")
+            return None
+
+        if not _has_internal_scaler(self._model) and self._scaler is not None:
             X = self._scaler.transform(X)
 
         proba = self._model.predict_proba(X)[0]

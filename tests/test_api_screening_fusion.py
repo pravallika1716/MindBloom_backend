@@ -216,7 +216,18 @@ class TestScreeningPrediction:
 class TestVideoAnalyzeEndpoint:
     @patch("app.main.run_video_session")
     def test_video_analyze_with_enforced_verification_missing_template(self, mock_run, client, auth_headers, test_child):
-        # Child has no biometric enrollment yet
+        from app.video.service import VideoAnalysisResult
+        mock_run.return_value = VideoAnalysisResult(
+            status="success",
+            video_score=0.42,
+            video_confidence=0.85,
+            predicted_class=0,
+            session_duration_seconds=15.0,
+            valid_frame_ratio=0.95,
+            feature_count=47,
+            verification_status="not_enforced",
+        )
+        # Child has no biometric enrollment yet — assessment must still proceed
         resp = client.post("/video/analyze", headers=auth_headers, json={
             "child_id": test_child,
             "source": "0",
@@ -224,10 +235,9 @@ class TestVideoAnalyzeEndpoint:
         })
         assert resp.status_code == 200
         data = resp.json()
-        assert data["status"] == "missing_reference_template"
-        assert data["verification_status"] == "not_enrolled"
-        assert "recovery_guidance" in data
-        mock_run.assert_not_called()
+        assert data["status"] == "success"
+        assert data["verification_status"] == "Reference photo not enrolled"
+        mock_run.assert_called_once()
 
     @patch("app.main.run_video_session")
     @patch("app.main.get_face_embedder")
@@ -308,3 +318,180 @@ class TestVideoAnalyzeEndpoint:
         assert resp.json()["status"] == "success"
         assert captured_path["value"]
         assert not os.path.exists(captured_path["value"])
+
+    def test_video_analyze_rejects_external_temp_and_traversal_paths(
+        self, client, auth_headers, test_child, tmp_path
+    ):
+        # Create a real file inside tmp_path (/tmp or system temp dir)
+        forged_tmp_video = tmp_path / "forged.mp4"
+        forged_tmp_video.write_bytes(b"fake-video-bytes")
+
+        # External caller to POST /video/analyze must NOT be allowed to read /tmp files
+        resp_tmp = client.post(
+            "/video/analyze",
+            headers=auth_headers,
+            json={
+                "child_id": test_child,
+                "source": str(forged_tmp_video),
+                "enforce_verification": False,
+            },
+        )
+        assert resp_tmp.status_code == 400
+        assert "disabled" in resp_tmp.json()["detail"].lower()
+
+        # Path traversal attempt must also be rejected with 400
+        resp_trav = client.post(
+            "/video/analyze",
+            headers=auth_headers,
+            json={
+                "child_id": test_child,
+                "source": "../../etc/passwd",
+                "enforce_verification": False,
+            },
+        )
+        assert resp_trav.status_code == 400
+
+    def test_m2_video_analyze_rejects_leaf_and_parent_directory_symlinks(
+        self, client, auth_headers, test_child, tmp_path, monkeypatch
+    ):
+        import app.main as main_module
+
+        allowed_dir = tmp_path / "allowed_videos"
+        allowed_dir.mkdir()
+        real_subdir = allowed_dir / "real_subdir"
+        real_subdir.mkdir()
+        valid_video = real_subdir / "valid.mp4"
+        valid_video.write_bytes(b"valid-video-bytes")
+
+        outside_dir = tmp_path / "outside_secret"
+        outside_dir.mkdir()
+        outside_video = outside_dir / "secret.mp4"
+        outside_video.write_bytes(b"secret-video-bytes")
+
+        # 1. Leaf symlink inside allowed_dir pointing to outside_video
+        leaf_symlink = allowed_dir / "leaf_link.mp4"
+        leaf_symlink.symlink_to(outside_video)
+
+        # 2. Parent-directory symlink inside allowed_dir pointing to outside_dir
+        parent_symlink_dir = allowed_dir / "linked_parent_dir"
+        parent_symlink_dir.symlink_to(outside_dir, target_is_directory=True)
+        nested_via_parent_symlink = parent_symlink_dir / "secret.mp4"
+
+        # 3. Parent-directory symlink inside allowed_dir pointing to internal real_subdir
+        internal_parent_symlink = allowed_dir / "internal_linked_dir"
+        internal_parent_symlink.symlink_to(real_subdir, target_is_directory=True)
+        nested_via_internal_symlink = internal_parent_symlink / "valid.mp4"
+
+        monkeypatch.setattr(main_module, "ALLOW_SERVER_FILE_PATHS", True)
+        monkeypatch.setattr(main_module, "ALLOWED_SOURCE_DIR", str(allowed_dir))
+
+        # Leaf symlink must be rejected with 400
+        resp_leaf = client.post(
+            "/video/analyze",
+            headers=auth_headers,
+            json={
+                "child_id": test_child,
+                "source": str(leaf_symlink),
+                "enforce_verification": False,
+            },
+        )
+        assert resp_leaf.status_code == 400
+        assert "symbolic links" in resp_leaf.json()["detail"].lower()
+
+        # Parent-directory symlink (external target) must be rejected with 400
+        resp_parent_ext = client.post(
+            "/video/analyze",
+            headers=auth_headers,
+            json={
+                "child_id": test_child,
+                "source": str(nested_via_parent_symlink),
+                "enforce_verification": False,
+            },
+        )
+        assert resp_parent_ext.status_code == 400
+        assert "symbolic links" in resp_parent_ext.json()["detail"].lower()
+
+        # Parent-directory symlink (internal target) must also be rejected with 400
+        resp_parent_int = client.post(
+            "/video/analyze",
+            headers=auth_headers,
+            json={
+                "child_id": test_child,
+                "source": str(nested_via_internal_symlink),
+                "enforce_verification": False,
+            },
+        )
+        assert resp_parent_int.status_code == 400
+        assert "symbolic links" in resp_parent_int.json()["detail"].lower()
+
+        # Path traversal using '..' under allowed_dir must be rejected with 400
+        traversal_path = f"{allowed_dir}/../outside_secret/secret.mp4"
+        resp_traversal = client.post(
+            "/video/analyze",
+            headers=auth_headers,
+            json={
+                "child_id": test_child,
+                "source": traversal_path,
+                "enforce_verification": False,
+            },
+        )
+        assert resp_traversal.status_code == 400
+
+        # Legitimate non-symlinked file inside allowed_dir succeeds
+        from app.video.schemas import VideoAnalyzeResponse
+
+        def fake_run_video_session(**kwargs):
+            return VideoAnalyzeResponse(
+                status="ok",
+                verification_status="not_required",
+                video_score=0.35,
+                video_risk_level="LOW",
+                frames_evaluated=45,
+                detail="Analysis complete.",
+            )
+
+        monkeypatch.setattr(main_module, "run_video_session", fake_run_video_session)
+        resp_valid = client.post(
+            "/video/analyze",
+            headers=auth_headers,
+            json={
+                "child_id": test_child,
+                "source": str(valid_video),
+                "enforce_verification": False,
+            },
+        )
+        assert resp_valid.status_code == 200
+
+
+# ============================================================================
+# DATABASE ISOLATION & CASCADE INTEGRITY TESTS
+# ============================================================================
+
+class TestScreeningDatabaseIsolation:
+    def test_foreign_key_cascade_on_child_profile_delete(self, client, auth_headers, test_child):
+        from sqlalchemy import text
+
+        req = {
+            "child_id": test_child,
+            "features": {
+                "A1_Score": 1, "A2_Score": 1, "A3_Score": 0, "A4_Score": 1, "A5_Score": 1,
+                "A6_Score": 0, "A7_Score": 1, "A8_Score": 1, "A9_Score": 0, "A10_Score": 1,
+                "age": 3.0, "gender": 1, "jaundice": 0, "family_history_asd": 1,
+                "social_communication_delay": 5.0, "repetitive_behaviors_score": 4.0
+            },
+            "video_score": None
+        }
+        pred_res = client.post("/predict", headers=auth_headers, json=req)
+        assert pred_res.status_code == 200
+
+        db = TestingSessionLocal()
+        try:
+            assert db.execute(text("PRAGMA foreign_keys")).scalar() == 1
+            assert db.query(ScreeningTransaction).filter_by(child_id=test_child).count() == 1
+            # Delete parent child_profile directly at SQL level to verify SQLite ON DELETE CASCADE
+            db.execute(text("DELETE FROM child_profiles WHERE id = :cid"), {"cid": test_child})
+            db.commit()
+            assert db.query(ScreeningTransaction).filter_by(child_id=test_child).count() == 0
+        finally:
+            db.close()
+
