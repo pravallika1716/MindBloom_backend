@@ -177,20 +177,20 @@ class TestTokenManagement:
     def test_create_and_decode_token(self):
         token = create_access_token(
             user_id=42,
-            email="user@example.com",
+            email="user@gmail.com",
             expires_in_seconds=3600,
         )
 
         payload = decode_access_token(token)
 
         assert payload["sub"] == "42"
-        assert payload["email"] == "user@example.com"
+        assert payload["email"] == "user@gmail.com"
         assert payload["exp"] > payload["iat"]
 
     def test_expired_token_rejected(self):
         token = create_access_token(
             user_id=1,
-            email="test@test.com",
+            email="test@gmail.com",
             expires_in_seconds=-10,
         )
 
@@ -202,7 +202,7 @@ class TestTokenManagement:
     def test_tampered_token_signature_rejected(self):
         token = create_access_token(
             user_id=1,
-            email="test@test.com",
+            email="test@gmail.com",
         )
 
         header, payload, signature = token.split(".")
@@ -217,7 +217,7 @@ class TestTokenManagement:
     def test_revoke_token_puts_in_blacklist(self):
         token = create_access_token(
             user_id=5,
-            email="revoked@test.com",
+            email="revoked@gmail.com",
         )
 
         assert decode_access_token(token)["sub"] == "5"
@@ -232,7 +232,7 @@ class TestTokenManagement:
     def test_database_revocation_survives_memory_blacklist_clear(self):
         token = create_access_token(
             user_id=6,
-            email="persisted-revocation@test.com",
+            email="persisted-revocation@gmail.com",
         )
 
         db = TestingSessionLocal()
@@ -261,7 +261,7 @@ class TestAuthEndpoints:
         response = client.post(
             "/auth/register",
             json={
-                "email": "caregiver@example.com",
+                "email": "caregiver@gmail.com",
                 "password": "securepassword123",
             },
         )
@@ -270,14 +270,14 @@ class TestAuthEndpoints:
 
         data = response.json()
 
-        assert data["email"] == "caregiver@example.com"
+        assert data["email"] == "caregiver@gmail.com"
         assert "user_id" in data
 
     def test_register_duplicate_email_rejected(self, client):
         client.post(
             "/auth/register",
             json={
-                "email": "dup@example.com",
+                "email": "dup@gmail.com",
                 "password": "password123",
             },
         )
@@ -285,7 +285,7 @@ class TestAuthEndpoints:
         response = client.post(
             "/auth/register",
             json={
-                "email": "dup@example.com",
+                "email": "dup@gmail.com",
                 "password": "anotherpassword",
             },
         )
@@ -297,7 +297,7 @@ class TestAuthEndpoints:
         client.post(
             "/auth/register",
             json={
-                "email": "login@example.com",
+                "email": "login@gmail.com",
                 "password": "mypassword123",
             },
         )
@@ -305,7 +305,7 @@ class TestAuthEndpoints:
         response = client.post(
             "/auth/login",
             json={
-                "email": "login@example.com",
+                "email": "login@gmail.com",
                 "password": "mypassword123",
             },
         )
@@ -321,7 +321,7 @@ class TestAuthEndpoints:
         client.post(
             "/auth/register",
             json={
-                "email": "login2@example.com",
+                "email": "login2@gmail.com",
                 "password": "correctpassword",
             },
         )
@@ -329,7 +329,7 @@ class TestAuthEndpoints:
         response = client.post(
             "/auth/login",
             json={
-                "email": "login2@example.com",
+                "email": "login2@gmail.com",
                 "password": "wrongpassword",
             },
         )
@@ -338,7 +338,7 @@ class TestAuthEndpoints:
         assert "Incorrect" in response.json()["detail"]
 
     def test_login_upgrades_legacy_password_hash(self, client):
-        email = "legacy-login@example.com"
+        email = "legacy-login@gmail.com"
         password = "legacy-password123"
 
         register_response = client.post(
@@ -398,7 +398,7 @@ class TestAuthEndpoints:
         client.post(
             "/auth/register",
             json={
-                "email": "logout@example.com",
+                "email": "logout@gmail.com",
                 "password": "password123",
             },
         )
@@ -406,7 +406,7 @@ class TestAuthEndpoints:
         login_response = client.post(
             "/auth/login",
             json={
-                "email": "logout@example.com",
+                "email": "logout@gmail.com",
                 "password": "password123",
             },
         )
@@ -505,7 +505,7 @@ class TestResourceOwnershipIsolation:
     def test_authenticated_user_can_access_questionnaire(self, client):
         token = self._create_user_and_token(
             client,
-            "questionnaire@test.com",
+            "questionnaire@gmail.com",
         )
 
         response = client.get(
@@ -521,7 +521,7 @@ class TestResourceOwnershipIsolation:
     def test_user_can_access_own_child_profile(self, client):
         token = self._create_user_and_token(
             client,
-            "alice@test.com",
+            "alice@gmail.com",
         )
 
         headers = {
@@ -555,12 +555,12 @@ class TestResourceOwnershipIsolation:
     def test_user_cannot_access_other_users_child_profile(self, client):
         token_a = self._create_user_and_token(
             client,
-            "alice2@test.com",
+            "alice2@gmail.com",
         )
 
         token_b = self._create_user_and_token(
             client,
-            "bob2@test.com",
+            "bob2@gmail.com",
         )
 
         headers_a = {
@@ -642,7 +642,7 @@ class TestRBACAndRefreshTokens:
         reg_res = client.post(
             "/auth/register",
             json={
-                "email": "parent_user@test.com",
+                "email": "parent_user@gmail.com",
                 "password": "validpassword123"
             }
         )
@@ -654,7 +654,7 @@ class TestRBACAndRefreshTokens:
         reg_exploit = client.post(
             "/auth/register",
             json={
-                "email": "sneaky_clinician@test.com",
+                "email": "sneaky_clinician@gmail.com",
                 "password": "validpassword123",
                 "role": "CLINICIAN"  # Attempt to escalate
             }
@@ -668,14 +668,14 @@ class TestRBACAndRefreshTokens:
         client.post(
             "/auth/register",
             json={
-                "email": "user_role_check@test.com",
+                "email": "user_role_check@gmail.com",
                 "password": "validpassword123"
             }
         )
         login_res = client.post(
             "/auth/login",
             json={
-                "email": "user_role_check@test.com",
+                "email": "user_role_check@gmail.com",
                 "password": "validpassword123"
             }
         )
@@ -691,7 +691,7 @@ class TestRBACAndRefreshTokens:
         assert me_res.status_code == 200
         me_data = me_res.json()
         assert me_data["role"] == ROLE_CAREGIVER
-        assert me_data["email"] == "user_role_check@test.com"
+        assert me_data["email"] == "user_role_check@gmail.com"
 
         # Check JWT claim
         decoded = decode_access_token(data["access_token"])
@@ -737,11 +737,11 @@ class TestRBACAndRefreshTokens:
         # 1. Register caregiver and create child
         client.post(
             "/auth/register",
-            json={"email": "caregiver1@test.com", "password": "password123"}
+            json={"email": "caregiver1@gmail.com", "password": "password123"}
         )
         caregiver_login = client.post(
             "/auth/login",
-            json={"email": "caregiver1@test.com", "password": "password123"}
+            json={"email": "caregiver1@gmail.com", "password": "password123"}
         ).json()
         c_headers = {"Authorization": f"Bearer {caregiver_login['access_token']}"}
 
@@ -825,11 +825,11 @@ class TestRBACAndRefreshTokens:
     def test_refresh_token_rotation_and_persistence(self, client):
         client.post(
             "/auth/register",
-            json={"email": "refresh_user@test.com", "password": "password123"}
+            json={"email": "refresh_user@gmail.com", "password": "password123"}
         )
         login_res = client.post(
             "/auth/login",
-            json={"email": "refresh_user@test.com", "password": "password123"}
+            json={"email": "refresh_user@gmail.com", "password": "password123"}
         ).json()
 
         refresh_token = login_res["refresh_token"]
@@ -851,7 +851,7 @@ class TestRBACAndRefreshTokens:
         # New access token works
         me_res = client.get("/auth/me", headers={"Authorization": f"Bearer {new_access_token}"})
         assert me_res.status_code == 200
-        assert me_res.json()["email"] == "refresh_user@test.com"
+        assert me_res.json()["email"] == "refresh_user@gmail.com"
 
         # Attempting to reuse the old rotated refresh token triggers reuse detection!
         reuse_res = client.post(
@@ -899,12 +899,12 @@ class TestDatabaseIsolationAndForeignKeys:
 
         reg_res = client.post(
             "/auth/register",
-            json={"email": "isolated_writer@test.com", "password": "password123"},
+            json={"email": "isolated_writer@gmail.com", "password": "password123"},
         )
         assert reg_res.status_code == 201
         login_res = client.post(
             "/auth/login",
-            json={"email": "isolated_writer@test.com", "password": "password123"},
+            json={"email": "isolated_writer@gmail.com", "password": "password123"},
         )
         token = login_res.json()["access_token"]
         prof_res = client.post(
@@ -991,7 +991,7 @@ class TestP1SecurityHardening:
         db = TestingSessionLocal()
         try:
             admin_user = User(
-                email="admin@mindbloom.org",
+                email="admin@gmail.com",
                 hashed_password=hash_password("adminpass123"),
                 role=ROLE_ADMIN,
                 is_active=True,
@@ -1032,11 +1032,11 @@ class TestP1SecurityHardening:
         # Register and authenticate
         client.post(
             "/auth/register",
-            json={"email": "authed_viewer@test.com", "password": "password123"},
+            json={"email": "authed_viewer@gmail.com", "password": "password123"},
         )
         token = client.post(
             "/auth/login",
-            json={"email": "authed_viewer@test.com", "password": "password123"},
+            json={"email": "authed_viewer@gmail.com", "password": "password123"},
         ).json()["access_token"]
         headers = {"Authorization": f"Bearer {token}"}
 
@@ -1052,11 +1052,11 @@ class TestP1SecurityHardening:
         # 1. Caregiver creates child profile and enrolls biometrics
         client.post(
             "/auth/register",
-            json={"email": "owner_caregiver@test.com", "password": "password123"},
+            json={"email": "owner_caregiver@gmail.com", "password": "password123"},
         )
         c_token = client.post(
             "/auth/login",
-            json={"email": "owner_caregiver@test.com", "password": "password123"},
+            json={"email": "owner_caregiver@gmail.com", "password": "password123"},
         ).json()["access_token"]
         c_headers = {"Authorization": f"Bearer {c_token}"}
 
@@ -1140,13 +1140,13 @@ class TestP1SecurityHardening:
     def test_deactivated_user_rejected_across_login_auth_and_refresh(self, client):
         reg_res = client.post(
             "/auth/register",
-            json={"email": "deactivated@test.com", "password": "password123"},
+            json={"email": "deactivated@gmail.com", "password": "password123"},
         )
         user_id = reg_res.json()["user_id"]
 
         login_data = client.post(
             "/auth/login",
-            json={"email": "deactivated@test.com", "password": "password123"},
+            json={"email": "deactivated@gmail.com", "password": "password123"},
         ).json()
         access_token = login_data["access_token"]
         refresh_token = login_data["refresh_token"]
@@ -1168,7 +1168,7 @@ class TestP1SecurityHardening:
         # 2. Login rejected with 403
         relogin_res = client.post(
             "/auth/login",
-            json={"email": "deactivated@test.com", "password": "password123"},
+            json={"email": "deactivated@gmail.com", "password": "password123"},
         )
         assert relogin_res.status_code == 403
 
@@ -1182,11 +1182,11 @@ class TestP1SecurityHardening:
     def test_logout_revokes_refresh_token_from_json_body(self, client):
         client.post(
             "/auth/register",
-            json={"email": "logout_body@test.com", "password": "password123"},
+            json={"email": "logout_body@gmail.com", "password": "password123"},
         )
         login_data = client.post(
             "/auth/login",
-            json={"email": "logout_body@test.com", "password": "password123"},
+            json={"email": "logout_body@gmail.com", "password": "password123"},
         ).json()
         access_token = login_data["access_token"]
         refresh_token = login_data["refresh_token"]
@@ -1216,7 +1216,7 @@ class TestP1SecurityHardening:
         # Auth endpoints include Cache-Control: no-store
         login_resp = client.post(
             "/auth/login",
-            json={"email": "nonexistent@test.com", "password": "wrongpassword"},
+            json={"email": "nonexistent@gmail.com", "password": "wrongpassword"},
         )
         assert login_resp.status_code == 401
         assert "no-store" in login_resp.headers.get("Cache-Control", "")
@@ -1226,7 +1226,7 @@ class TestP1SecurityHardening:
         for _ in range(25):
             r = client.post(
                 "/auth/login",
-                json={"email": "nonexistent@test.com", "password": "wrongpassword"},
+                json={"email": "nonexistent@gmail.com", "password": "wrongpassword"},
             )
             if r.status_code == 429:
                 got_429 = True
@@ -1263,8 +1263,8 @@ class TestP1SecurityHardening:
             conn.execute(
                 text(
                     "INSERT INTO users (id, email, hashed_password, role) "
-                    "VALUES (1, 'existing_parent@mindbloom.org', 'hash1', 'CAREGIVER'), "
-                    "       (2, 'existing_clinician@mindbloom.org', 'hash2', 'CLINICIAN')"
+                    "VALUES (1, 'existing_parent@gmail.com', 'hash1', 'CAREGIVER'), "
+                    "       (2, 'existing_clinician@gmail.com', 'hash2', 'CLINICIAN')"
                 )
             )
 
@@ -1289,8 +1289,8 @@ class TestP1SecurityHardening:
                 text("SELECT id, email, role, is_active FROM users ORDER BY id")
             ).fetchall()
             assert len(rows) == 2
-            assert rows[0] == (1, "existing_parent@mindbloom.org", "CAREGIVER", 1)
-            assert rows[1] == (2, "existing_clinician@mindbloom.org", "CLINICIAN", 1)
+            assert rows[0] == (1, "existing_parent@gmail.com", "CAREGIVER", 1)
+            assert rows[1] == (2, "existing_clinician@gmail.com", "CLINICIAN", 1)
         temp_engine.dispose()
 
     def test_m1_l2_access_token_type_and_refresh_token_rejected_as_bearer(self, client):
@@ -1301,12 +1301,12 @@ class TestP1SecurityHardening:
 
         reg = client.post(
             "/auth/register",
-            json={"email": "tokentype_user@test.com", "password": "password123"},
+            json={"email": "tokentype_user@gmail.com", "password": "password123"},
         )
         assert reg.status_code == 201
         login = client.post(
             "/auth/login",
-            json={"email": "tokentype_user@test.com", "password": "password123"},
+            json={"email": "tokentype_user@gmail.com", "password": "password123"},
         )
         assert login.status_code == 200
         access_token = login.json()["access_token"]
@@ -1334,7 +1334,7 @@ class TestP1SecurityHardening:
         legacy_header = {"alg": "HS256", "typ": "JWT"}
         legacy_payload = {
             "sub": str(decoded_access["sub"]),
-            "email": "tokentype_user@test.com",
+            "email": "tokentype_user@gmail.com",
             "role": ROLE_CAREGIVER,
             "iss": auth_module.get_jwt_issuer(),
             "aud": auth_module.get_jwt_audience(),
@@ -1364,7 +1364,7 @@ class TestP1SecurityHardening:
             headers={"Authorization": f"Bearer {legacy_access_token}"},
         )
         assert me_with_legacy.status_code == 200
-        assert me_with_legacy.json()["email"] == "tokentype_user@test.com"
+        assert me_with_legacy.json()["email"] == "tokentype_user@gmail.com"
 
     def test_l1_short_secret_key_rejected_in_all_environments(self, monkeypatch):
         valid_secret = "a-configured-secret-key-with-at-least-32-characters"
@@ -1424,7 +1424,7 @@ class TestP2Checkpoint1ModelsAndMigration0005:
         try:
             # 1. Nullable user fields default to None when omitted
             caregiver = User(
-                email="cp1_caregiver@mindbloom.org",
+                email="cp1_caregiver@gmail.com",
                 hashed_password=hash_password("password123"),
                 role=ROLE_CAREGIVER,
             )
@@ -1439,7 +1439,7 @@ class TestP2Checkpoint1ModelsAndMigration0005:
             login_ts = datetime.datetime(2026, 11, 9, 15, 30, 0)
             clinician = User(
                 full_name="Dr. Maya Lin",
-                email="cp1_clinician@mindbloom.org",
+                email="cp1_clinician@gmail.com",
                 hashed_password=hash_password("password123"),
                 role=ROLE_CLINICIAN,
                 last_login_at=login_ts,
@@ -1552,8 +1552,8 @@ class TestP2Checkpoint1ModelsAndMigration0005:
             conn.execute(
                 text(
                     "INSERT INTO users (id, email, hashed_password, role) "
-                    "VALUES (1, 'parent_legacy@mindbloom.org', 'hash1', 'CAREGIVER'), "
-                    "       (2, 'clinician_legacy@mindbloom.org', 'hash2', 'CLINICIAN')"
+                    "VALUES (1, 'parent_legacy@gmail.com', 'hash1', 'CAREGIVER'), "
+                    "       (2, 'clinician_legacy@gmail.com', 'hash2', 'CLINICIAN')"
                 )
             )
             conn.execute(
@@ -1581,8 +1581,8 @@ class TestP2Checkpoint1ModelsAndMigration0005:
                 text("SELECT id, email, role, is_active, full_name, last_login_at FROM users ORDER BY id")
             ).fetchall()
             assert users_rows == [
-                (1, "parent_legacy@mindbloom.org", "CAREGIVER", 1, None, None),
-                (2, "clinician_legacy@mindbloom.org", "CLINICIAN", 1, None, None),
+                (1, "parent_legacy@gmail.com", "CAREGIVER", 1, None, None),
+                (2, "clinician_legacy@gmail.com", "CLINICIAN", 1, None, None),
             ]
 
             conn.execute(
@@ -1696,12 +1696,12 @@ class TestP2Checkpoint2JwtAssignmentStatusAndRateLimiter:
 
         reg = client.post(
             "/auth/register",
-            json={"email": "cp2_tokens@mindbloom.org", "password": "password123"},
+            json={"email": "cp2_tokens@gmail.com", "password": "password123"},
         )
         assert reg.status_code == 201
         login = client.post(
             "/auth/login",
-            json={"email": "cp2_tokens@mindbloom.org", "password": "password123"},
+            json={"email": "cp2_tokens@gmail.com", "password": "password123"},
         )
         assert login.status_code == 200
         access_token = login.json()["access_token"]
@@ -1762,7 +1762,7 @@ class TestP2Checkpoint2JwtAssignmentStatusAndRateLimiter:
         now = int(time.time())
         base_access = {
             "sub": "1",
-            "email": "claims@mindbloom.org",
+            "email": "claims@gmail.com",
             "role": ROLE_CAREGIVER,
             "token_type": "access",
             "iss": "mindbloom-api",
@@ -1840,11 +1840,11 @@ class TestP2Checkpoint2JwtAssignmentStatusAndRateLimiter:
         # Register caregiver and create child profile
         client.post(
             "/auth/register",
-            json={"email": "cp2_owner@mindbloom.org", "password": "password123"},
+            json={"email": "cp2_owner@gmail.com", "password": "password123"},
         )
         owner_token = client.post(
             "/auth/login",
-            json={"email": "cp2_owner@mindbloom.org", "password": "password123"},
+            json={"email": "cp2_owner@gmail.com", "password": "password123"},
         ).json()["access_token"]
         owner_headers = {"Authorization": f"Bearer {owner_token}"}
 
@@ -1981,7 +1981,7 @@ class TestP2Checkpoint3ApiVersioningPasswordChangeAndAssignments:
         bad_confirm = client.post(
             "/api/v1/auth/register",
             json={
-                "email": "cp3_mismatch@mindbloom.org",
+                "email": "cp3_mismatch@gmail.com",
                 "password": "password123",
                 "confirm_password": "differentPassword123",
                 "full_name": "Mismatch User",
@@ -1994,7 +1994,7 @@ class TestP2Checkpoint3ApiVersioningPasswordChangeAndAssignments:
         reg_res = client.post(
             "/api/v1/auth/register",
             json={
-                "email": "cp3_parent@mindbloom.org",
+                "email": "cp3_parent@gmail.com",
                 "password": "password123",
                 "confirm_password": "password123",
                 "full_name": "Priya Sharma",
@@ -2013,7 +2013,7 @@ class TestP2Checkpoint3ApiVersioningPasswordChangeAndAssignments:
         reg_alias = client.post(
             "/auth/register",
             json={
-                "email": "cp3_alias@mindbloom.org",
+                "email": "cp3_alias@gmail.com",
                 "password": "password123",
                 "name": "Alias Caregiver",
             },
@@ -2024,7 +2024,7 @@ class TestP2Checkpoint3ApiVersioningPasswordChangeAndAssignments:
         # 1, 5: Login via /api/v1/auth/login updates last_login_at and returns expires_in, full_name, last_login_at
         login_res = client.post(
             "/api/v1/auth/login",
-            json={"email": "cp3_parent@mindbloom.org", "password": "password123"},
+            json={"email": "cp3_parent@gmail.com", "password": "password123"},
         )
         assert login_res.status_code == 200
         assert "no-store" in login_res.headers.get("Cache-Control", "")
@@ -2111,7 +2111,7 @@ class TestP2Checkpoint3ApiVersioningPasswordChangeAndAssignments:
         client.post(
             "/api/v1/auth/register",
             json={
-                "email": "cp3_pwchange@mindbloom.org",
+                "email": "cp3_pwchange@gmail.com",
                 "password": "OldPassword123!",
                 "full_name": "Password Tester",
             },
@@ -2119,7 +2119,7 @@ class TestP2Checkpoint3ApiVersioningPasswordChangeAndAssignments:
         login_data = client.post(
             "/api/v1/auth/login",
             json={
-                "email": "cp3_pwchange@mindbloom.org",
+                "email": "cp3_pwchange@gmail.com",
                 "password": "OldPassword123!",
             },
         ).json()
@@ -2202,7 +2202,7 @@ class TestP2Checkpoint3ApiVersioningPasswordChangeAndAssignments:
             client.post(
                 "/auth/login",
                 json={
-                    "email": "cp3_pwchange@mindbloom.org",
+                    "email": "cp3_pwchange@gmail.com",
                     "password": "OldPassword123!",
                 },
             ).status_code
@@ -2212,7 +2212,7 @@ class TestP2Checkpoint3ApiVersioningPasswordChangeAndAssignments:
         relogin = client.post(
             "/auth/login",
             json={
-                "email": "cp3_pwchange@mindbloom.org",
+                "email": "cp3_pwchange@gmail.com",
                 "password": "NewPassword456!",
             },
         )
@@ -2229,11 +2229,11 @@ class TestP2Checkpoint3ApiVersioningPasswordChangeAndAssignments:
         # Create caregiver and child profile + screening record
         client.post(
             "/auth/register",
-            json={"email": "cp3_caregiver@mindbloom.org", "password": "password123"},
+            json={"email": "cp3_caregiver@gmail.com", "password": "password123"},
         )
         cg_token = client.post(
             "/auth/login",
-            json={"email": "cp3_caregiver@mindbloom.org", "password": "password123"},
+            json={"email": "cp3_caregiver@gmail.com", "password": "password123"},
         ).json()["access_token"]
         cg_headers = {"Authorization": f"Bearer {cg_token}"}
 
@@ -2353,11 +2353,11 @@ class TestP2Checkpoint3ApiVersioningPasswordChangeAndAssignments:
         # Register & login user, create child profile
         client.post(
             "/auth/register",
-            json={"email": "cp3_rl@mindbloom.org", "password": "password123"},
+            json={"email": "cp3_rl@gmail.com", "password": "password123"},
         )
         token = client.post(
             "/auth/login",
-            json={"email": "cp3_rl@mindbloom.org", "password": "password123"},
+            json={"email": "cp3_rl@gmail.com", "password": "password123"},
         ).json()["access_token"]
         headers = {"Authorization": f"Bearer {token}"}
 
@@ -2434,7 +2434,7 @@ class TestP3Checkpoint1CentralizedDependencies:
         db = TestingSessionLocal()
         try:
             user = User(
-                email="p3_token_user@mindbloom.org",
+                email="p3_token_user@gmail.com",
                 hashed_password=hash_password("password123"),
                 role=ROLE_CAREGIVER,
                 is_active=True,
@@ -2491,13 +2491,13 @@ class TestP3Checkpoint1CentralizedDependencies:
         db = TestingSessionLocal()
         try:
             owner = User(
-                email="p3_owner@mindbloom.org",
+                email="p3_owner@gmail.com",
                 hashed_password=hash_password("password123"),
                 role=ROLE_CAREGIVER,
                 is_active=True,
             )
             other_caregiver = User(
-                email="p3_other_cg@mindbloom.org",
+                email="p3_other_cg@gmail.com",
                 hashed_password=hash_password("password123"),
                 role=ROLE_CAREGIVER,
                 is_active=True,
@@ -2509,7 +2509,7 @@ class TestP3Checkpoint1CentralizedDependencies:
                 is_active=True,
             )
             admin = User(
-                email="p3_admin@mindbloom.org",
+                email="p3_admin@gmail.com",
                 hashed_password=hash_password("password123"),
                 role=ROLE_ADMIN,
                 is_active=True,
@@ -2641,7 +2641,7 @@ class TestP3Checkpoint1CentralizedDependencies:
         db = TestingSessionLocal()
         try:
             caregiver = User(
-                email="p3_prov_cg@mindbloom.org",
+                email="p3_prov_cg@gmail.com",
                 hashed_password=hash_password("password123"),
                 role=ROLE_CAREGIVER,
                 is_active=True,
@@ -2653,13 +2653,13 @@ class TestP3Checkpoint1CentralizedDependencies:
                 is_active=True,
             )
             active_admin = User(
-                email="p3_prov_admin@mindbloom.org",
+                email="p3_prov_admin@gmail.com",
                 hashed_password=hash_password("password123"),
                 role=ROLE_ADMIN,
                 is_active=True,
             )
             inactive_admin = User(
-                email="p3_prov_inactive_admin@mindbloom.org",
+                email="p3_prov_inactive_admin@gmail.com",
                 hashed_password=hash_password("password123"),
                 role=ROLE_ADMIN,
                 is_active=False,
@@ -2753,7 +2753,7 @@ class TestP3Checkpoint2RouteRefactoring:
         prov_target = client.post(
             "/api/v1/auth/provision-clinician",
             json={
-                "email": "p3_cp2_target_clinician@mindbloom.org",
+                "email": "p3_cp2_target_clinician@gmail.com",
                 "password": "TargetClinicianPass123",
                 "full_name": "Dr. Target Clinician",
             },
@@ -2766,7 +2766,7 @@ class TestP3Checkpoint2RouteRefactoring:
         reg_caregiver = client.post(
             "/api/v1/auth/register",
             json={
-                "email": "p3_cp2_former_cg@mindbloom.org",
+                "email": "p3_cp2_former_cg@gmail.com",
                 "password": "FormerCaregiverPass123",
                 "full_name": "Former Caregiver",
             },
@@ -2775,7 +2775,7 @@ class TestP3Checkpoint2RouteRefactoring:
         cg_login = client.post(
             "/api/v1/auth/login",
             json={
-                "email": "p3_cp2_former_cg@mindbloom.org",
+                "email": "p3_cp2_former_cg@gmail.com",
                 "password": "FormerCaregiverPass123",
             },
         )
@@ -2801,7 +2801,7 @@ class TestP3Checkpoint2RouteRefactoring:
         upgrade_resp = client.post(
             "/auth/provision-clinician",
             json={
-                "email": "p3_cp2_former_cg@mindbloom.org",
+                "email": "p3_cp2_former_cg@gmail.com",
                 "password": "UpgradedClinicianPass123",
                 "full_name": "Dr. Former Caregiver",
             },
@@ -2813,7 +2813,7 @@ class TestP3Checkpoint2RouteRefactoring:
         login_upgraded = client.post(
             "/api/v1/auth/login",
             json={
-                "email": "p3_cp2_former_cg@mindbloom.org",
+                "email": "p3_cp2_former_cg@gmail.com",
                 "password": "UpgradedClinicianPass123",
             },
         )
@@ -2846,7 +2846,7 @@ class TestP3Checkpoint2RouteRefactoring:
         cg_reg = client.post(
             "/auth/register",
             json={
-                "email": "p3_cp2_owner@mindbloom.org",
+                "email": "p3_cp2_owner@gmail.com",
                 "password": "CaregiverOwnerPass123",
             },
         )
@@ -2854,7 +2854,7 @@ class TestP3Checkpoint2RouteRefactoring:
         cg_login = client.post(
             "/auth/login",
             json={
-                "email": "p3_cp2_owner@mindbloom.org",
+                "email": "p3_cp2_owner@gmail.com",
                 "password": "CaregiverOwnerPass123",
             },
         )
@@ -2873,7 +2873,7 @@ class TestP3Checkpoint2RouteRefactoring:
         prov_resp = client.post(
             "/auth/provision-clinician",
             json={
-                "email": "p3_cp2_clinician@mindbloom.org",
+                "email": "p3_cp2_clinician@gmail.com",
                 "password": "ActiveClinicianPass123",
             },
             headers={"X-MindBloom-Admin-Key": admin_secret},
@@ -2884,7 +2884,7 @@ class TestP3Checkpoint2RouteRefactoring:
         clin_login = client.post(
             "/auth/login",
             json={
-                "email": "p3_cp2_clinician@mindbloom.org",
+                "email": "p3_cp2_clinician@gmail.com",
                 "password": "ActiveClinicianPass123",
             },
         )
@@ -3033,7 +3033,7 @@ class TestP3Checkpoint2RouteRefactoring:
         owner_reg = client.post(
             "/auth/register",
             json={
-                "email": "p3_cp2_vid_owner@mindbloom.org",
+                "email": "p3_cp2_vid_owner@gmail.com",
                 "password": "VideoOwnerPass123",
             },
         )
@@ -3041,7 +3041,7 @@ class TestP3Checkpoint2RouteRefactoring:
         owner_login = client.post(
             "/auth/login",
             json={
-                "email": "p3_cp2_vid_owner@mindbloom.org",
+                "email": "p3_cp2_vid_owner@gmail.com",
                 "password": "VideoOwnerPass123",
             },
         )
@@ -3060,7 +3060,7 @@ class TestP3Checkpoint2RouteRefactoring:
         intruder_reg = client.post(
             "/auth/register",
             json={
-                "email": "p3_cp2_vid_intruder@mindbloom.org",
+                "email": "p3_cp2_vid_intruder@gmail.com",
                 "password": "VideoIntruderPass123",
             },
         )
@@ -3068,7 +3068,7 @@ class TestP3Checkpoint2RouteRefactoring:
         intruder_login = client.post(
             "/auth/login",
             json={
-                "email": "p3_cp2_vid_intruder@mindbloom.org",
+                "email": "p3_cp2_vid_intruder@gmail.com",
                 "password": "VideoIntruderPass123",
             },
         )
@@ -3137,10 +3137,10 @@ class TestP4ParticipantAPIs:
         self, client
     ):
         cg_a_id, cg_a_headers = self._register_and_login(
-            client, "p4_cg_a@mindbloom.org"
+            client, "p4_cg_a@gmail.com"
         )
         cg_b_id, cg_b_headers = self._register_and_login(
-            client, "p4_cg_b@mindbloom.org"
+            client, "p4_cg_b@gmail.com"
         )
 
         # 1. Create participant via POST /api/v1/participants
@@ -3309,14 +3309,14 @@ class TestP4ParticipantAPIs:
         monkeypatch.setenv("MINDBLOOM_ADMIN_KEY", admin_secret)
 
         _, cg_headers = self._register_and_login(
-            client, "p4_owner_cg@mindbloom.org"
+            client, "p4_owner_cg@gmail.com"
         )
 
         # Provision clinician & log in
         prov_resp = client.post(
             "/api/v1/auth/provision-clinician",
             json={
-                "email": "p4_clinician@mindbloom.org",
+                "email": "p4_clinician@gmail.com",
                 "password": "ClinicianPassword123",
                 "full_name": "Dr. P4 Clinician",
             },
@@ -3328,7 +3328,7 @@ class TestP4ParticipantAPIs:
         clin_login = client.post(
             "/api/v1/auth/login",
             json={
-                "email": "p4_clinician@mindbloom.org",
+                "email": "p4_clinician@gmail.com",
                 "password": "ClinicianPassword123",
             },
         )
@@ -3339,7 +3339,7 @@ class TestP4ParticipantAPIs:
         db = TestingSessionLocal()
         try:
             admin_user = User(
-                email="p4_admin@mindbloom.org",
+                email="p4_admin@gmail.com",
                 full_name="P4 Admin",
                 hashed_password=hash_password("AdminPassword123"),
                 role=ROLE_ADMIN,
@@ -3648,7 +3648,7 @@ class TestP5GameInfrastructure:
         assert login.status_code == 200
         return user_id, {"Authorization": f"Bearer {login.json()['access_token']}"}
 
-    def _create_admin(self, email: str = "p5_admin@mindbloom.org"):
+    def _create_admin(self, email: str = "p5_admin@gmail.com"):
         db = TestingSessionLocal()
         try:
             admin_user = User(
@@ -3674,7 +3674,7 @@ class TestP5GameInfrastructure:
     def setup_participants(self, client, monkeypatch):
         """Create caregiver, child, and additional users for permission testing."""
         # 1. Caregiver A with Child A
-        cg_a_id, cg_headers = self._register_and_login(client, "caregiver_p5_a@mindbloom.org", "CaregiverPass123!")
+        cg_a_id, cg_headers = self._register_and_login(client, "caregiver_p5_a@gmail.com", "CaregiverPass123!")
         create_res = client.post(
             "/api/v1/participants",
             headers=cg_headers,
@@ -3684,7 +3684,7 @@ class TestP5GameInfrastructure:
         child_a_id = create_res.json()["id"]
 
         # 2. Caregiver B with Child B
-        cg_b_id, cg_b_headers = self._register_and_login(client, "caregiver_p5_b@mindbloom.org", "CaregiverPass123!")
+        cg_b_id, cg_b_headers = self._register_and_login(client, "caregiver_p5_b@gmail.com", "CaregiverPass123!")
         create_b_res = client.post(
             "/api/v1/participants",
             headers=cg_b_headers,
@@ -3694,7 +3694,7 @@ class TestP5GameInfrastructure:
         child_b_id = create_b_res.json()["id"]
 
         # 3. Active assigned clinician for Child A
-        clin_id, clin_headers = self._provision_clinician_and_login(client, "clinician_active_p5@mindbloom.org", monkeypatch=monkeypatch)
+        clin_id, clin_headers = self._provision_clinician_and_login(client, "clinician_active_p5@gmail.com", monkeypatch=monkeypatch)
         assign_res = client.post(
             f"/profiles/{child_a_id}/assign-clinician",
             headers=cg_headers,
@@ -3703,7 +3703,7 @@ class TestP5GameInfrastructure:
         assert assign_res.status_code == 201
 
         # 4. Revoked clinician for Child A
-        clin_rev_id, clin_rev_headers = self._provision_clinician_and_login(client, "clinician_revoked_p5@mindbloom.org", monkeypatch=monkeypatch)
+        clin_rev_id, clin_rev_headers = self._provision_clinician_and_login(client, "clinician_revoked_p5@gmail.com", monkeypatch=monkeypatch)
         assign_rev_res = client.post(
             f"/profiles/{child_a_id}/assign-clinician",
             headers=cg_headers,
@@ -3717,7 +3717,7 @@ class TestP5GameInfrastructure:
         assert unassign_res.status_code == 200
 
         # 5. Unassigned clinician
-        clin_unass_id, clin_unass_headers = self._provision_clinician_and_login(client, "clinician_unass_p5@mindbloom.org", monkeypatch=monkeypatch)
+        clin_unass_id, clin_unass_headers = self._provision_clinician_and_login(client, "clinician_unass_p5@gmail.com", monkeypatch=monkeypatch)
 
         # 6. Admin user
         admin_id, admin_headers = self._create_admin()
@@ -4317,7 +4317,7 @@ class TestCORSConfiguration:
         res = client.post(
             "/auth/login",
             headers={"Origin": "http://localhost:5173"},
-            json={"email": "nonexistent@mindbloom.org", "password": "WrongPassword123!"},
+            json={"email": "nonexistent@gmail.com", "password": "WrongPassword123!"},
         )
         # Auth will fail with 401, but CORS header must be present for the allowed origin
         assert res.headers.get("access-control-allow-origin") == "http://localhost:5173"
@@ -4338,7 +4338,7 @@ class TestP6VideoAssessmentDatabaseIntegration:
         db = TestingSessionLocal()
         try:
             caregiver = User(
-                email="p6_cg_persist@mindbloom.org",
+                email="p6_cg_persist@gmail.com",
                 hashed_password=hash_password("CaregiverPass123!"),
                 role=ROLE_CAREGIVER,
                 is_active=True,
@@ -4452,7 +4452,7 @@ class TestP6VideoAssessmentDatabaseIntegration:
         db = TestingSessionLocal()
         try:
             caregiver = User(
-                email="p6_cg_retry@mindbloom.org",
+                email="p6_cg_retry@gmail.com",
                 hashed_password=hash_password("CaregiverPass123!"),
                 role=ROLE_CAREGIVER,
                 is_active=True,
@@ -4533,7 +4533,7 @@ class TestP6VideoAssessmentDatabaseIntegration:
         db = TestingSessionLocal()
         try:
             caregiver = User(
-                email="p6_cg_cascade@mindbloom.org",
+                email="p6_cg_cascade@gmail.com",
                 hashed_password=hash_password("CaregiverPass123!"),
                 role=ROLE_CAREGIVER,
                 is_active=True,
@@ -4771,7 +4771,7 @@ class TestP6CombinedVideoAssessmentService:
         db = TestingSessionLocal()
         try:
             caregiver = User(
-                email="p6_cg_service_succ@mindbloom.org",
+                email="p6_cg_service_succ@gmail.com",
                 hashed_password=hash_password("CaregiverPass123!"),
                 role=ROLE_CAREGIVER,
                 is_active=True,
@@ -4866,7 +4866,7 @@ class TestP6CombinedVideoAssessmentService:
         db = TestingSessionLocal()
         try:
             caregiver = User(
-                email="p6_cg_service_nomodel@mindbloom.org",
+                email="p6_cg_service_nomodel@gmail.com",
                 hashed_password=hash_password("CaregiverPass123!"),
                 role=ROLE_CAREGIVER,
                 is_active=True,
@@ -4932,7 +4932,7 @@ class TestP6CombinedVideoAssessmentService:
         db = TestingSessionLocal()
         try:
             caregiver = User(
-                email="p6_cg_service_fail@mindbloom.org",
+                email="p6_cg_service_fail@gmail.com",
                 hashed_password=hash_password("CaregiverPass123!"),
                 role=ROLE_CAREGIVER,
                 is_active=True,
@@ -5007,7 +5007,7 @@ class TestP6CombinedVideoAssessmentService:
         db = TestingSessionLocal()
         try:
             caregiver = User(
-                email="p6_cg_service_retry@mindbloom.org",
+                email="p6_cg_service_retry@gmail.com",
                 hashed_password=hash_password("CaregiverPass123!"),
                 role=ROLE_CAREGIVER,
                 is_active=True,
@@ -5076,7 +5076,7 @@ class TestP6CombinedVideoAssessmentService:
         db = TestingSessionLocal()
         try:
             caregiver = User(
-                email="p6_cg_service_crash@mindbloom.org",
+                email="p6_cg_service_crash@gmail.com",
                 hashed_password=hash_password("CaregiverPass123!"),
                 role=ROLE_CAREGIVER,
                 is_active=True,
@@ -5157,7 +5157,7 @@ class TestP6CombinedVideoAssessmentService:
         db = TestingSessionLocal()
         try:
             caregiver = User(
-                email="p6_cg_service_bio@mindbloom.org",
+                email="p6_cg_service_bio@gmail.com",
                 hashed_password=hash_password("CaregiverPass123!"),
                 role=ROLE_CAREGIVER,
                 is_active=True,
@@ -5249,7 +5249,7 @@ class TestP6ProtectedVideoAssessmentEndpoints:
         db = TestingSessionLocal()
         try:
             caregiver = User(
-                email="p6_owner_cg@mindbloom.org",
+                email="p6_owner_cg@gmail.com",
                 hashed_password=hash_password("CaregiverPass123!"),
                 role=ROLE_CAREGIVER,
                 is_active=True,
@@ -5304,13 +5304,13 @@ class TestP6ProtectedVideoAssessmentEndpoints:
         db = TestingSessionLocal()
         try:
             caregiver_a = User(
-                email="p6_cg_a@mindbloom.org",
+                email="p6_cg_a@gmail.com",
                 hashed_password=hash_password("CaregiverPass123!"),
                 role=ROLE_CAREGIVER,
                 is_active=True,
             )
             caregiver_b = User(
-                email="p6_cg_b@mindbloom.org",
+                email="p6_cg_b@gmail.com",
                 hashed_password=hash_password("CaregiverPass123!"),
                 role=ROLE_CAREGIVER,
                 is_active=True,
@@ -5348,13 +5348,13 @@ class TestP6ProtectedVideoAssessmentEndpoints:
         db = TestingSessionLocal()
         try:
             caregiver = User(
-                email="p6_cg_clin_start@mindbloom.org",
+                email="p6_cg_clin_start@gmail.com",
                 hashed_password=hash_password("CaregiverPass123!"),
                 role=ROLE_CAREGIVER,
                 is_active=True,
             )
             clinician = User(
-                email="p6_clin_start@mindbloom.org",
+                email="p6_clin_start@gmail.com",
                 hashed_password=hash_password("ClinicianPass123!"),
                 role=ROLE_CLINICIAN,
                 is_active=True,
@@ -5399,13 +5399,13 @@ class TestP6ProtectedVideoAssessmentEndpoints:
         db = TestingSessionLocal()
         try:
             caregiver = User(
-                email="p6_cg_admin_start@mindbloom.org",
+                email="p6_cg_admin_start@gmail.com",
                 hashed_password=hash_password("CaregiverPass123!"),
                 role=ROLE_CAREGIVER,
                 is_active=True,
             )
             admin = User(
-                email="p6_admin_start@mindbloom.org",
+                email="p6_admin_start@gmail.com",
                 hashed_password=hash_password("AdminPass123!"),
                 role=ROLE_ADMIN,
                 is_active=True,
@@ -5443,7 +5443,7 @@ class TestP6ProtectedVideoAssessmentEndpoints:
         db = TestingSessionLocal()
         try:
             caregiver = User(
-                email="p6_cg_read@mindbloom.org",
+                email="p6_cg_read@gmail.com",
                 hashed_password=hash_password("CaregiverPass123!"),
                 role=ROLE_CAREGIVER,
                 is_active=True,
@@ -5510,13 +5510,13 @@ class TestP6ProtectedVideoAssessmentEndpoints:
         db = TestingSessionLocal()
         try:
             caregiver = User(
-                email="p6_cg_clin_read@mindbloom.org",
+                email="p6_cg_clin_read@gmail.com",
                 hashed_password=hash_password("CaregiverPass123!"),
                 role=ROLE_CAREGIVER,
                 is_active=True,
             )
             clinician = User(
-                email="p6_clin_active_read@mindbloom.org",
+                email="p6_clin_active_read@gmail.com",
                 hashed_password=hash_password("ClinicianPass123!"),
                 role=ROLE_CLINICIAN,
                 is_active=True,
@@ -5579,13 +5579,13 @@ class TestP6ProtectedVideoAssessmentEndpoints:
         db = TestingSessionLocal()
         try:
             caregiver = User(
-                email="p6_cg_unassigned@mindbloom.org",
+                email="p6_cg_unassigned@gmail.com",
                 hashed_password=hash_password("CaregiverPass123!"),
                 role=ROLE_CAREGIVER,
                 is_active=True,
             )
             unassigned_clin = User(
-                email="p6_clin_unassigned@mindbloom.org",
+                email="p6_clin_unassigned@gmail.com",
                 hashed_password=hash_password("ClinicianPass123!"),
                 role=ROLE_CLINICIAN,
                 is_active=True,
@@ -5631,13 +5631,13 @@ class TestP6ProtectedVideoAssessmentEndpoints:
         db = TestingSessionLocal()
         try:
             caregiver = User(
-                email="p6_cg_revoked@mindbloom.org",
+                email="p6_cg_revoked@gmail.com",
                 hashed_password=hash_password("CaregiverPass123!"),
                 role=ROLE_CAREGIVER,
                 is_active=True,
             )
             clinician = User(
-                email="p6_clin_revoked@mindbloom.org",
+                email="p6_clin_revoked@gmail.com",
                 hashed_password=hash_password("ClinicianPass123!"),
                 role=ROLE_CLINICIAN,
                 is_active=True,
@@ -5691,7 +5691,7 @@ class TestP6ProtectedVideoAssessmentEndpoints:
         db = TestingSessionLocal()
         try:
             caregiver = User(
-                email="p6_cg_missing@mindbloom.org",
+                email="p6_cg_missing@gmail.com",
                 hashed_password=hash_password("CaregiverPass123!"),
                 role=ROLE_CAREGIVER,
                 is_active=True,
@@ -5722,7 +5722,7 @@ class TestP6ProtectedVideoAssessmentEndpoints:
         db = TestingSessionLocal()
         try:
             caregiver = User(
-                email="p6_cg_no_video@mindbloom.org",
+                email="p6_cg_no_video@gmail.com",
                 hashed_password=hash_password("CaregiverPass123!"),
                 role=ROLE_CAREGIVER,
                 is_active=True,
@@ -5757,7 +5757,7 @@ class TestP6ProtectedVideoAssessmentEndpoints:
         db = TestingSessionLocal()
         try:
             caregiver = User(
-                email="p6_cg_conflict@mindbloom.org",
+                email="p6_cg_conflict@gmail.com",
                 hashed_password=hash_password("CaregiverPass123!"),
                 role=ROLE_CAREGIVER,
                 is_active=True,
@@ -5792,13 +5792,13 @@ class TestP6ProtectedVideoAssessmentEndpoints:
         db = TestingSessionLocal()
         try:
             caregiver_a = User(
-                email="p6_cg_anchor_a@mindbloom.org",
+                email="p6_cg_anchor_a@gmail.com",
                 hashed_password=hash_password("CaregiverPass123!"),
                 role=ROLE_CAREGIVER,
                 is_active=True,
             )
             caregiver_b = User(
-                email="p6_cg_anchor_b@mindbloom.org",
+                email="p6_cg_anchor_b@gmail.com",
                 hashed_password=hash_password("CaregiverPass123!"),
                 role=ROLE_CAREGIVER,
                 is_active=True,
@@ -5854,7 +5854,7 @@ class TestP6ProtectedVideoAssessmentEndpoints:
         db = TestingSessionLocal()
         try:
             caregiver = User(
-                email="p6_cg_legacy_vid@mindbloom.org",
+                email="p6_cg_legacy_vid@gmail.com",
                 hashed_password=hash_password("CaregiverPass123!"),
                 role=ROLE_CAREGIVER,
                 is_active=True,
@@ -5886,7 +5886,7 @@ class TestP6EndToEndIntegrationAndSecurityVerification:
         db = TestingSessionLocal()
         try:
             caregiver = User(
-                email="p6_unmocked_cg@mindbloom.org",
+                email="p6_unmocked_cg@gmail.com",
                 hashed_password=hash_password("CaregiverPass123!"),
                 role=ROLE_CAREGIVER,
                 is_active=True,
@@ -5951,7 +5951,7 @@ class TestP6EndToEndIntegrationAndSecurityVerification:
         db = TestingSessionLocal()
         try:
             caregiver = User(
-                email="p6_traversal_cg@mindbloom.org",
+                email="p6_traversal_cg@gmail.com",
                 hashed_password=hash_password("CaregiverPass123!"),
                 role=ROLE_CAREGIVER,
                 is_active=True,
@@ -5989,7 +5989,7 @@ class TestP6EndToEndIntegrationAndSecurityVerification:
         db = TestingSessionLocal()
         try:
             caregiver = User(
-                email="p6_retry_flow_cg@mindbloom.org",
+                email="p6_retry_flow_cg@gmail.com",
                 hashed_password=hash_password("CaregiverPass123!"),
                 role=ROLE_CAREGIVER,
                 is_active=True,
@@ -6067,13 +6067,13 @@ class TestP6EndToEndIntegrationAndSecurityVerification:
         db = TestingSessionLocal()
         try:
             caregiver_a = User(
-                email="p6_iso_a@mindbloom.org",
+                email="p6_iso_a@gmail.com",
                 hashed_password=hash_password("CaregiverPass123!"),
                 role=ROLE_CAREGIVER,
                 is_active=True,
             )
             caregiver_b = User(
-                email="p6_iso_b@mindbloom.org",
+                email="p6_iso_b@gmail.com",
                 hashed_password=hash_password("CaregiverPass123!"),
                 role=ROLE_CAREGIVER,
                 is_active=True,
@@ -6115,13 +6115,13 @@ class TestP6EndToEndIntegrationAndSecurityVerification:
         db = TestingSessionLocal()
         try:
             caregiver = User(
-                email="p6_assign_cg@mindbloom.org",
+                email="p6_assign_cg@gmail.com",
                 hashed_password=hash_password("CaregiverPass123!"),
                 role=ROLE_CAREGIVER,
                 is_active=True,
             )
             clinician = User(
-                email="p6_assign_clin@mindbloom.org",
+                email="p6_assign_clin@gmail.com",
                 hashed_password=hash_password("ClinicianPass123!"),
                 role=ROLE_CLINICIAN,
                 is_active=True,
@@ -6181,13 +6181,13 @@ class TestP6EndToEndIntegrationAndSecurityVerification:
         db = TestingSessionLocal()
         try:
             caregiver = User(
-                email="p6_admin_cg@mindbloom.org",
+                email="p6_admin_cg@gmail.com",
                 hashed_password=hash_password("CaregiverPass123!"),
                 role=ROLE_CAREGIVER,
                 is_active=True,
             )
             admin = User(
-                email="p6_admin_user@mindbloom.org",
+                email="p6_admin_user@gmail.com",
                 hashed_password=hash_password("AdminPass123!"),
                 role=ROLE_ADMIN,
                 is_active=True,
@@ -6233,19 +6233,19 @@ class TestP6EndToEndIntegrationAndSecurityVerification:
         db = TestingSessionLocal()
         try:
             caregiver = User(
-                email="p6_list_cg@mindbloom.org",
+                email="p6_list_cg@gmail.com",
                 hashed_password=hash_password("CaregiverPass123!"),
                 role=ROLE_CAREGIVER,
                 is_active=True,
             )
             clinician = User(
-                email="p6_list_clin@mindbloom.org",
+                email="p6_list_clin@gmail.com",
                 hashed_password=hash_password("ClinicianPass123!"),
                 role=ROLE_CLINICIAN,
                 is_active=True,
             )
             unassigned_clin = User(
-                email="p6_list_unassigned@mindbloom.org",
+                email="p6_list_unassigned@gmail.com",
                 hashed_password=hash_password("ClinicianPass123!"),
                 role=ROLE_CLINICIAN,
                 is_active=True,
@@ -6458,7 +6458,7 @@ class TestP6MacOSCameraAuthorization:
         db = TestingSessionLocal()
         try:
             user = User(
-                email="perm_parent@example.com",
+                email="perm_parent@gmail.com",
                 hashed_password="hashed",
                 full_name="Parent Perm",
                 role="CAREGIVER",
@@ -6529,7 +6529,7 @@ class TestP6MacOSCameraAuthorization:
         db = TestingSessionLocal()
         try:
             cg = User(
-                email="cg_api_cam@example.com",
+                email="cg_api_cam@gmail.com",
                 hashed_password="hashed",
                 full_name="Caregiver Cam",
                 role="CAREGIVER",

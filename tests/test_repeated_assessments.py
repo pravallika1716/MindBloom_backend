@@ -130,3 +130,84 @@ def test_repeated_independent_assessments_and_rbac(client_and_db):
     # Unauthorized Caregiver 2 and Clinician 2 cannot access Boy 1
     assert client.get(f"/api/v1/participants/{boy1_id}/assessments", headers=cg2_h).status_code == 403
     assert client.get(f"/api/v1/participants/{boy1_id}/assessments", headers=cl2_h).status_code == 403
+
+
+def test_gmail_only_registration_and_no_clinician_escalation(client_and_db):
+    client, _ = client_and_db
+
+    bad = client.post(
+        "/api/v1/auth/register",
+        json={"email": "outsider@yahoo.com", "password": "Password123!", "full_name": "Outsider"},
+    )
+    assert bad.status_code == 400
+
+    good = client.post(
+        "/api/v1/auth/register",
+        json={
+            "email": "new.caregiver@gmail.com",
+            "password": "Password123!",
+            "full_name": "New Caregiver",
+            "role": "CLINICIAN",
+        },
+    )
+    assert good.status_code == 201
+    assert good.json()["role"] == "CAREGIVER"
+
+
+def test_strict_assessment_id_upload_linking_and_idempotency(client_and_db, monkeypatch):
+    from app.video.service import VideoAnalysisResult
+
+    client, ctx = client_and_db
+    cg1_h = _hdr(ctx["cg1"])
+    boy1_id = ctx["boy1"].id
+    boy2_id = ctx["boy2"].id
+
+    a1 = client.post("/api/v1/assessments", json={"participant_id": boy1_id}, headers=cg1_h)
+    assert a1.status_code in (200, 201)
+    a1_id = a1.json()["assessment_id"]
+
+    # 1. Missing assessment_id rejected (400)
+    missing = client.post(
+        "/video/analyze/upload",
+        headers=cg1_h,
+        files={"file": ("v.mp4", b"fake-mp4", "video/mp4")},
+        data={"child_id": str(boy1_id), "enforce_verification": "false"},
+    )
+    assert missing.status_code == 400
+
+    # 2. Invalid child/assessment combination rejected (404)
+    wrong_child = client.post(
+        "/video/analyze/upload",
+        headers=cg1_h,
+        files={"file": ("v.mp4", b"fake-mp4", "video/mp4")},
+        data={"child_id": str(boy1_id), "assessment_id": "asm_nonexistent", "enforce_verification": "false"},
+    )
+    assert wrong_child.status_code == 404
+
+    # 3. Valid upload creates linked VideoAssessment, and retry is idempotent (no duplicates)
+    fake_res = VideoAnalysisResult(
+        status="success",
+        video_score=0.25,
+        video_confidence=0.9,
+        predicted_class=0,
+        session_duration_seconds=15.0,
+        valid_frame_ratio=0.9,
+        feature_count=47,
+        feature_vector={"gaze_looking_away_proportion": 0.12, "deepface_success_ratio": 0.85},
+        verification_status="Reference photo not enrolled",
+    )
+    monkeypatch.setattr("app.main.run_video_session", lambda **kw: fake_res)
+
+    for _ in range(2):
+        ok = client.post(
+            "/video/analyze/upload",
+            headers=cg1_h,
+            files={"file": ("v.mp4", b"fake-mp4", "video/mp4")},
+            data={"child_id": str(boy1_id), "assessment_id": a1_id, "enforce_verification": "false"},
+        )
+        assert ok.status_code == 200
+        assert ok.json()["deepface_success_ratio"] == pytest.approx(0.85)
+
+    st = client.get(f"/api/v1/assessments/{a1_id}/video/result", headers=cg1_h)
+    assert st.status_code == 200, st.json()
+    assert st.json()["video_score"] == pytest.approx(0.25)

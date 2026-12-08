@@ -465,6 +465,7 @@ class ScreeningTransaction(Base):
         nullable=False,
         index=True
     )
+    assessment_id = Column(String(64), nullable=True, index=True)
 
     questionnaire_score = Column(Float, nullable=False)
     video_score = Column(Float, nullable=True)
@@ -514,6 +515,7 @@ class CognitiveGameLog(Base):
         nullable=False,
         index=True
     )
+    assessment_id = Column(String(64), nullable=True, index=True)
 
     game_name = Column(String, nullable=False)
 
@@ -547,6 +549,7 @@ class GameSession(Base):
         nullable=False,
         index=True
     )
+    assessment_id = Column(String(64), nullable=True, index=True)
     game_id = Column(String(100), nullable=False, index=True)
     game_name = Column(String(150), nullable=False)
     status = Column(

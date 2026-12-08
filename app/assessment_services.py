@@ -363,6 +363,36 @@ class IntegratedAssessmentService:
 
         return base
 
+    def try_integrate_if_ready(self, db: Session, assessment_id: str) -> Optional[Dict[str, Any]]:
+        """
+        Trigger multimodal integration automatically if both questionnaire and
+        successful video assessment records exist for the given assessment_id.
+        Returns the integration result dict, or None if not yet ready.
+        """
+        assessment = db.query(Assessment).filter(Assessment.id == assessment_id).first()
+        if assessment is None:
+            return None
+
+        has_questionnaire = (
+            db.query(ScreeningTransaction)
+            .filter(
+                ScreeningTransaction.child_id == assessment.participant_id,
+                ScreeningTransaction.models_evaluated.in_([
+                    f"questionnaire_only:{assessment.id}",
+                    f"integrated:{assessment.id}",
+                    f"integrated_questionnaire_only:{assessment.id}",
+                ]),
+            )
+            .first()
+            is not None
+        )
+        latest_video = assessment.latest_video_assessment
+        has_successful_video = latest_video is not None and latest_video.status == "success"
+
+        if has_questionnaire and has_successful_video:
+            return self.integrate(db=db, assessment_id=assessment_id)
+        return None
+
     def integrate(self, db: Session, assessment_id: str) -> Dict[str, Any]:
         """
         Generate or refresh an integrated multimodal assessment result.

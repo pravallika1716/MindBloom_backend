@@ -65,8 +65,8 @@ def client():
 @pytest.fixture
 def auth_headers(client):
     # Register and login user
-    client.post("/auth/register", json={"email": "screening_parent@test.com", "password": "password123"})
-    login_res = client.post("/auth/login", json={"email": "screening_parent@test.com", "password": "password123"}).json()
+    client.post("/auth/register", json={"email": "screening_parent@gmail.com", "password": "password123"})
+    login_res = client.post("/auth/login", json={"email": "screening_parent@gmail.com", "password": "password123"}).json()
     token = login_res["access_token"]
     return {"Authorization": f"Bearer {token}"}
 
@@ -286,11 +286,12 @@ class TestVideoAnalyzeEndpoint:
         assert resp.status_code == 401
 
     def test_uploaded_video_rejects_unsupported_extension(self, client, auth_headers, test_child):
+        asm_id = client.post("/api/v1/assessments", headers=auth_headers, json={"participant_id": test_child}).json()["assessment_id"]
         resp = client.post(
             "/video/analyze/upload",
             headers=auth_headers,
             files={"file": ("sample.txt", b"not-video", "text/plain")},
-            data={"child_id": str(test_child)},
+            data={"child_id": str(test_child), "assessment_id": asm_id},
         )
         assert resp.status_code == 400
         assert "unsupported video type" in resp.json()["detail"].lower()
@@ -307,11 +308,12 @@ class TestVideoAnalyzeEndpoint:
             return VideoAnalyzeResponse(status="success")
 
         mock_analyze.side_effect = analyze
+        asm_id = client.post("/api/v1/assessments", headers=auth_headers, json={"participant_id": test_child}).json()["assessment_id"]
         resp = client.post(
             "/video/analyze/upload",
             headers=auth_headers,
             files={"file": ("sample.mp4", b"video-data", "video/mp4")},
-            data={"child_id": str(test_child), "enforce_verification": "false"},
+            data={"child_id": str(test_child), "enforce_verification": "false", "assessment_id": asm_id},
         )
 
         assert resp.status_code == 200

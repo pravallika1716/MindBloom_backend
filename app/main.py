@@ -348,6 +348,11 @@ def register(user_data: RegisterInput, db: Session = Depends(get_db)):
         )
 
     normalized_email = user_data.email.strip().casefold()
+    if not normalized_email.endswith("@gmail.com"):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Caregiver registration requires a valid @gmail.com email address.",
+        )
     existing = db.query(User).filter(User.email == normalized_email).first()
     if existing:
         raise HTTPException(
@@ -1631,22 +1636,31 @@ def analyze_video(
             Assessment.id == req_assessment_id,
             Assessment.participant_id == child.id,
         ).first()
-        if asm is not None:
-            va_status = "COMPLETED" if result.status == "success" else "FAILED"
-            va = VideoAssessment(
-                assessment_id=asm.id,
-                status=va_status,
-                video_score=result.video_score,
-                video_confidence=result.video_confidence,
-                predicted_class=result.predicted_class,
-                valid_frame_ratio=result.valid_frame_ratio,
-                feature_count=result.feature_count,
-                feature_vector_json=json.dumps(result.feature_vector) if getattr(result, "feature_vector", None) else None,
-                verification_status=result.verification_status,
-                detail=result.detail,
+        if asm is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Assessment not found for this child.",
             )
-            db.add(va)
-            if va_status == "COMPLETED" and asm.status not in ("COMPLETED", "VIDEO_COMPLETED"):
+        if asm is not None:
+            va_status = "success" if result.status == "success" else "failed"
+            va = db.query(VideoAssessment).filter(VideoAssessment.assessment_id == asm.id).first()
+            if va is None:
+                va = VideoAssessment(
+                    assessment_id=asm.id,
+                    session_id=f"vid_{uuid.uuid4().hex[:16]}",
+                )
+                db.add(va)
+            va.status = va_status
+            va.video_score = result.video_score
+            va.video_confidence = result.video_confidence
+            va.predicted_class = result.predicted_class
+            va.valid_frame_ratio = result.valid_frame_ratio
+            va.feature_count = result.feature_count
+            va.mediapipe_summary_json = getattr(result, "mediapipe_summary", None) or {}
+            va.feature_vector_json = getattr(result, "feature_vector", None) or {}
+            va.verification_status = result.verification_status
+            va.detail = result.detail
+            if va_status == "success" and asm.status not in ("COMPLETED", "VIDEO_COMPLETED"):
                 asm.status = "VIDEO_COMPLETED"
             db.commit()
 
@@ -1657,6 +1671,11 @@ def analyze_video(
         predicted_class=result.predicted_class,
         session_duration_seconds=result.session_duration_seconds,
         valid_frame_ratio=result.valid_frame_ratio,
+        deepface_success_ratio=(
+            result.feature_vector.get("deepface_success_ratio")
+            if isinstance(getattr(result, "feature_vector", None), dict)
+            else None
+        ),
         feature_count=result.feature_count,
         verification_status=result.verification_status,
         unverified_frames_excluded=result.unverified_frames_excluded,
@@ -1683,6 +1702,21 @@ async def analyze_uploaded_video(
 ):
     """Analyze a validated temporary upload and delete it after processing."""
     verify_child_ownership(child_id, current_user, db)
+
+    if not assessment_id or not assessment_id.strip():
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="assessment_id is required for video upload.",
+        )
+    asm_check = db.query(Assessment).filter(
+        Assessment.id == assessment_id.strip(),
+        Assessment.participant_id == child_id,
+    ).first()
+    if asm_check is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Assessment not found for this child.",
+        )
 
     extension = os.path.splitext(file.filename or "")[1].lower()
     if extension not in _ALLOWED_VIDEO_EXTENSIONS:
@@ -1890,6 +1924,7 @@ def _serialize_game_session(session: GameSession, include_events: bool = False) 
         "session_id": session.session_id,
         "child_id": session.child_id,
         "participant_id": session.child_id,
+        "assessment_id": session.assessment_id,
         "game_id": session.game_id,
         "game_name": session.game_name,
         "status": session.status,
@@ -2002,6 +2037,18 @@ def start_game_session(
             return _serialize_game_session(existing)
 
     req_assessment_id = payload.assessment_id if payload else None
+    if req_assessment_id:
+        assessment_row = db.query(Assessment).filter(Assessment.id == req_assessment_id).first()
+        if not assessment_row:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Assessment '{req_assessment_id}' not found.",
+            )
+        if assessment_row.participant_id != child.id:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Assessment does not belong to the specified participant.",
+            )
     if req_assessment_id and not req_session_id:
         assigned_session_id = f"asm_{req_assessment_id}_gs_{uuid.uuid4().hex[:12]}"
     else:
@@ -2014,6 +2061,7 @@ def start_game_session(
     new_session = GameSession(
         session_id=assigned_session_id,
         child_id=child.id,
+        assessment_id=req_assessment_id,
         game_id=game_entry["id"],
         game_name=game_entry["name"],
         status="IN_PROGRESS",
@@ -2677,6 +2725,11 @@ def submit_assessment_questionnaire(
     db.commit()
     db.refresh(screening_record)
 
+    integrated_res = IntegratedAssessmentService().try_integrate_if_ready(db=db, assessment_id=assessment.id)
+    if integrated_res:
+        db.refresh(assessment)
+        db.refresh(screening_record)
+
     logger.info(
         "Assessment questionnaire saved: assessment_id=%s child_id=%s q_score=%.4f risk=%s",
         assessment_id, child.id, q_score, risk
@@ -2687,11 +2740,12 @@ def submit_assessment_questionnaire(
         "participant_id": assessment.participant_id,
         "status": assessment.status,
         "questionnaire_score": round(q_score, 4),
-        "final_score": None,
-        "risk_tier": risk,
-        "risk_level": risk,
+        "video_score": screening_record.video_score if integrated_res else None,
+        "final_score": integrated_res["fusion"]["hybrid_risk_score"] if integrated_res else None,
+        "risk_tier": screening_record.risk_tier,
+        "risk_level": screening_record.risk_tier,
         "top_features": [f.dict() for f in top_fi],
-        "models_evaluated": "questionnaire_only",
+        "models_evaluated": screening_record.models_evaluated if integrated_res else "questionnaire_only",
         "explanation": screening_record.explanation,
         "disclaimer": "MindBloom is an experimental screening aid and not a diagnostic tool.",
         "created_at": screening_record.created_at.isoformat() if screening_record.created_at else None,
@@ -2856,6 +2910,10 @@ def start_assessment_video(
         enforce_verification=enforce_verification,
         challenge_action=challenge_action,
     )
+
+    if record.status == "success":
+        IntegratedAssessmentService().try_integrate_if_ready(db=db, assessment_id=assessment_id)
+        db.refresh(assessment)
 
     return {
         "assessment_id": assessment_id,

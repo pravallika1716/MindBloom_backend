@@ -19,6 +19,7 @@ class VideoAnalyzeRequest(BaseModel):
     child's enrolled reference template and enforces single-person presence.
     """
     child_id: int
+    assessment_id: Optional[str] = None
     source: str = Field(
         default="0",
         description="Webcam index (e.g. '0') or an explicitly allowed local video path.",
@@ -41,6 +42,7 @@ class VideoAnalyzeResponse(BaseModel):
     predicted_class: Optional[int] = None
     session_duration_seconds: Optional[float] = None
     valid_frame_ratio: Optional[float] = None
+    deepface_success_ratio: Optional[float] = None
     feature_count: Optional[int] = None
     verification_status: Optional[str] = None
     unverified_frames_excluded: Optional[int] = None
@@ -75,6 +77,7 @@ class BiometricEnrollRequest(BaseModel):
 class BiometricEnrollResponse(BaseModel):
     status: str
     child_id: int
+    assessment_id: Optional[str] = None
     consent_obtained: bool
     enrolled_at: str
     template_model: str
@@ -84,6 +87,7 @@ class BiometricEnrollResponse(BaseModel):
 
 class BiometricStatusResponse(BaseModel):
     child_id: int
+    assessment_id: Optional[str] = None
     is_enrolled: bool
     consent_obtained: bool
     consent_caregiver_name: Optional[str] = None
@@ -93,6 +97,7 @@ class BiometricStatusResponse(BaseModel):
 
 class ScreeningReportResponse(BaseModel):
     child_id: int
+    assessment_id: Optional[str] = None
     child_name: str
     child_age_months: int
     child_sex: str
